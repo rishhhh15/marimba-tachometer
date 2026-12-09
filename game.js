@@ -25,6 +25,7 @@
   const sceneCaptionTitle = document.getElementById("scene-caption-title");
   const sceneCaptionDetail = document.getElementById("scene-caption-detail");
   const context = canvas?.getContext("2d");
+  const audioToggleButton = document.getElementById("audio-toggle-button");
 
   if (!canvas || !stage || !status || !context) {
     console.error("Marimba Tachometer: the foundation page or 2D Canvas context is unavailable.");
@@ -153,6 +154,246 @@
   let animationFrameId = null;
   let pageVisible = document.visibilityState !== "hidden";
 
+  // Web Audio is created lazily from a user gesture; persistent oscillators are
+  // reused for ambience while short event cues are bounded and self-cleaning.
+  const audioManager = createAudioManager();
+
+  function createAudioManager() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    const activeCues = new Set();
+    const cueTimes = new Map();
+    const CUE_LIMIT = 8;
+    let audioContext = null;
+    let masterGain = null;
+    let rotorGain = null;
+    let couplingGain = null;
+    let rotorVoice = null;
+    let couplingVoice = null;
+    let ambienceOscillators = [];
+    let enabled = false;
+    let lastAmbienceUpdate = -Infinity;
+    let lastCueResult = null;
+
+    function updateControl() {
+      if (!audioToggleButton) return;
+      if (!AudioContextClass) {
+        audioToggleButton.textContent = "AUDIO N/A";
+        audioToggleButton.setAttribute("aria-label", "Audio is unavailable in this browser");
+        audioToggleButton.setAttribute("aria-pressed", "false");
+        audioToggleButton.disabled = true;
+        return;
+      }
+      audioToggleButton.textContent = enabled ? "SOUND ON" : "SOUND OFF";
+      audioToggleButton.setAttribute("aria-label", enabled ? "Mute sound" : "Enable sound");
+      audioToggleButton.setAttribute("aria-pressed", String(enabled));
+    }
+
+    function setParam(param, value, time = 0.08) {
+      if (!param || !audioContext) return;
+      const now = audioContext.currentTime;
+      try {
+        param.cancelScheduledValues(now);
+        param.setTargetAtTime(value, now, time);
+      } catch (_error) {
+        param.value = value;
+      }
+    }
+
+    function createPersistentOscillator(frequency, type, volume) {
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      oscillator.type = type;
+      oscillator.frequency.value = frequency;
+      gain.gain.value = volume;
+      oscillator.connect(gain);
+      gain.connect(masterGain);
+      oscillator.start();
+      return { oscillator, gain };
+    }
+
+    function createGraph() {
+      if (audioContext || !AudioContextClass) return Boolean(audioContext);
+      try {
+        audioContext = new AudioContextClass();
+        masterGain = audioContext.createGain();
+        masterGain.gain.value = 0;
+        masterGain.connect(audioContext.destination);
+        // Low, quiet partials suggest a large room and rotating machinery.
+        ambienceOscillators = [
+          createPersistentOscillator(43, "sine", 0.12),
+          createPersistentOscillator(64, "triangle", 0.035),
+        ];
+        rotorVoice = createPersistentOscillator(78, "sawtooth", 0);
+        couplingVoice = createPersistentOscillator(121, "triangle", 0);
+        rotorGain = rotorVoice.gain;
+        couplingGain = couplingVoice.gain;
+        return true;
+      } catch (_error) {
+        audioContext = null;
+        masterGain = null;
+        updateControl();
+        return false;
+      }
+    }
+
+    function resumeFromGesture() {
+      if (!enabled || !createGraph() || !pageVisible) return;
+      if (audioContext.state !== "running") {
+        const resumeResult = audioContext.resume?.();
+        if (resumeResult?.catch) resumeResult.catch(() => {});
+      }
+      setParam(masterGain.gain, 0.48, 0.18);
+    }
+
+    function suspend() {
+      if (!audioContext || audioContext.state === "closed") return;
+      if (masterGain) masterGain.gain.value = 0;
+      const suspendResult = audioContext.suspend?.();
+      if (suspendResult?.catch) suspendResult.catch(() => {});
+    }
+
+    function playNote(frequency, endFrequency, duration, type, level, offset = 0) {
+      if (!audioContext || !enabled || audioContext.state !== "running" || activeCues.size >= CUE_LIMIT) return;
+      const now = audioContext.currentTime + offset;
+      const oscillator = audioContext.createOscillator();
+      const envelope = audioContext.createGain();
+      oscillator.type = type;
+      oscillator.frequency.setValueAtTime(Math.max(20, frequency), now);
+      if (endFrequency > 0) oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endFrequency), now + duration);
+      envelope.gain.setValueAtTime(0.0001, now);
+      envelope.gain.exponentialRampToValueAtTime(Math.max(0.0002, level), now + Math.min(0.025, duration * 0.2));
+      envelope.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      oscillator.connect(envelope);
+      envelope.connect(masterGain);
+      activeCues.add(oscillator);
+      oscillator.onended = () => {
+        activeCues.delete(oscillator);
+        oscillator.disconnect();
+        envelope.disconnect();
+      };
+      oscillator.start(now);
+      oscillator.stop(now + duration + 0.015);
+    }
+
+    function playCue(key, notes, cooldown = 0.12) {
+      if (!enabled || !audioContext || audioContext.state !== "running") return;
+      const now = audioContext.currentTime;
+      if (now - (cueTimes.get(key) ?? -Infinity) < cooldown) return;
+      cueTimes.set(key, now);
+      notes.forEach((note) => playNote(...note));
+    }
+
+    function pitchChange(direction, rotorIndex) {
+      const base = 310 + rotorIndex * 52;
+      playCue(`pitch-${rotorIndex}`, [[direction > 0 ? base : base + 95, direction > 0 ? base + 95 : base, 0.11, "triangle", 0.12]], 0.045);
+    }
+
+    function warning(state, rotorIndex) {
+      const redline = state === "REDLINE";
+      const base = redline ? 740 : 510;
+      playCue(`warning-${rotorIndex}`, [[base, base * 0.88, redline ? 0.19 : 0.13, "sine", redline ? 0.18 : 0.11]], 0.5);
+    }
+
+    function criticalFailure() {
+      playCue("critical", [[620, 150, 0.55, "sawtooth", 0.2]], 1);
+    }
+
+    function result(outcome) {
+      if (lastCueResult === outcome) return;
+      lastCueResult = outcome;
+      if (outcome === "VICTORY") {
+        playCue("result", [
+          [392, 523, 0.34, "triangle", 0.16, 0],
+          [523, 784, 0.48, "sine", 0.13, 0.12],
+        ], 0);
+      } else {
+        playCue("result", [
+          [196, 82, 0.5, "sawtooth", 0.19, 0],
+          [146, 55, 0.68, "triangle", 0.13, 0.12],
+        ], 0);
+      }
+    }
+
+    function tideReversal(direction) {
+      const first = direction === "FLOOD" ? 360 : 310;
+      playCue("tide", [[first, first * 1.5, 0.28, "sine", 0.12]], 0.3);
+    }
+
+    function dampenerPhase(phase) {
+      if (phase === "WARNING") playCue("dampener", [[590, 670, 0.22, "sine", 0.1]], 0.2);
+      if (phase === "ACTIVE") playCue("dampener", [[220, 110, 0.34, "sawtooth", 0.14]], 0.2);
+      if (phase === "RECOVERY") playCue("dampener", [[250, 390, 0.32, "triangle", 0.1]], 0.2);
+    }
+
+    function updateGameplay(activeRotors, links) {
+      if (!enabled || !audioContext || audioContext.state !== "running" || !activeRotors.length) return;
+      const now = audioContext.currentTime;
+      if (now - lastAmbienceUpdate < 0.1) return;
+      lastAmbienceUpdate = now;
+      const averageRpm = activeRotors.reduce((sum, rotor) => sum + rotor.rpm, 0) / activeRotors.length;
+      const averagePitch = 48 + Math.min(155, averageRpm * 0.085);
+      ambienceOscillators[0].oscillator.frequency.setTargetAtTime(averagePitch, now, 0.14);
+      ambienceOscillators[1].oscillator.frequency.setTargetAtTime(averagePitch * 1.51, now, 0.16);
+      const danger = activeRotors.reduce((sum, rotor) => sum + (rotor.warningState === "REDLINE" ? 1.4 : rotor.warningState === "WARNING" ? 0.65 : 0), 0);
+      setParam(rotorGain.gain, Math.min(0.12, averageRpm / 1800 * 0.045 + danger * 0.012), 0.16);
+      const transfer = links.reduce((sum, link) => sum + Math.abs(link.torque), 0);
+      setParam(couplingGain.gain, Math.min(0.075, transfer / Math.max(1, links.length) * 0.0018), 0.2);
+    }
+
+    function resetEffects() {
+      activeCues.forEach((oscillator) => {
+        try { oscillator.stop(); } catch (_error) { /* already ended */ }
+      });
+      if (rotorGain) rotorGain.gain.value = 0;
+      if (couplingGain) couplingGain.gain.value = 0;
+      lastCueResult = null;
+      cueTimes.clear();
+    }
+
+    function onStateChange(previous, next) {
+      if (next === "PAUSED" || next === "MENU" || next === "INSTRUCTIONS") {
+        suspend();
+        return;
+      }
+      if (next === "PLAYING") {
+        resumeFromGesture();
+        return;
+      }
+      if (next === "VICTORY" || next === "DEFEAT") {
+        if (rotorGain) setParam(rotorGain.gain, 0, 0.1);
+        if (couplingGain) setParam(couplingGain.gain, 0, 0.1);
+        result(next);
+      }
+    }
+
+    if (audioToggleButton) {
+      if (!AudioContextClass) {
+        updateControl();
+      } else {
+        audioToggleButton.addEventListener("click", () => {
+          enabled = !enabled;
+          updateControl();
+          if (enabled) resumeFromGesture();
+          else suspend();
+        });
+        updateControl();
+      }
+    }
+
+    return {
+      userGesture: resumeFromGesture,
+      suspend,
+      onStateChange,
+      resetEffects,
+      updateGameplay,
+      pitchChange,
+      warning,
+      criticalFailure,
+      tideReversal,
+      dampenerPhase,
+    };
+  }
+
   function createFreshSessionState() {
     return {
       level: selectedLevel,
@@ -202,6 +443,7 @@
 
   function resetSession() {
     clearTransientInput();
+    audioManager.resetEffects();
     sessionState = createFreshSessionState();
     rotors.forEach((rotor) => {
       rotor.rpm = rotor.initialRpm;
@@ -304,6 +546,7 @@
     if (nextState === STATES.MENU) resetSession();
 
     gameState = nextState;
+    audioManager.onStateChange(previousState, nextState);
     updateStatePresentation();
     renderScene();
 
@@ -319,7 +562,10 @@
 
   function bindButton(id, action) {
     const button = document.getElementById(id);
-    if (button) button.addEventListener("click", action);
+    if (button) button.addEventListener("click", (event) => {
+      audioManager.userGesture();
+      action(event);
+    });
   }
 
   bindButton("start-game-button", () => transitionTo(STATES.PLAYING));
@@ -384,11 +630,13 @@
     const tide = sessionState.tide;
     if (sessionState.level !== 2 || !Number.isFinite(deltaTime) || deltaTime <= 0) return 0;
 
+    const previousDirection = tide.direction;
     tide.phaseElapsed += deltaTime;
     while (tide.phaseElapsed >= getTidePhaseDuration(tide.direction)) {
       tide.phaseElapsed -= getTidePhaseDuration(tide.direction);
       tide.direction = tide.direction === "EBB" ? "FLOOD" : "EBB";
     }
+    if (tide.direction !== previousDirection) audioManager.tideReversal(tide.direction);
 
     const targetTorque = tide.direction === "EBB" ? -TIDE_CONFIG.torque : TIDE_CONFIG.torque;
     const blend = 1 - Math.exp(-TIDE_CONFIG.reversalResponse * deltaTime);
@@ -405,6 +653,7 @@
     if (sessionState.level !== 2 || !Number.isFinite(deltaTime) || deltaTime <= 0) return 0;
 
     const dampener = sessionState.dampener;
+    const previousPhase = dampener.phase;
     dampener.elapsed += deltaTime;
     const cycleIndex = Math.floor(dampener.elapsed / DAMPENER_CONFIG.cycleDuration);
     const cycleTime = dampener.elapsed - cycleIndex * DAMPENER_CONFIG.cycleDuration;
@@ -435,6 +684,8 @@
       dampener.phaseRemaining = DAMPENER_CONFIG.cycleDuration - cycleTime;
       dampener.intensity = 0;
     }
+
+    if (dampener.phase !== previousPhase) audioManager.dampenerPhase(dampener.phase);
 
     return dampener.intensity;
   }
@@ -509,8 +760,12 @@
 
     getActiveRotors().forEach((rotor) => {
       const danger = getRotorDanger(rotor.rpm, rotor);
+      const previousWarningState = rotor.warningState;
       rotor.warningState = danger.state;
       rotor.dangerPercent = danger.dangerPercent;
+      if (danger.state !== previousWarningState && danger.state !== "SAFE") {
+        audioManager.warning(danger.state, getActiveRotors().indexOf(rotor));
+      }
       if (danger.state === "SAFE") {
         rotor.warningPulseTime = 0;
         rotor.warningPulse = 0;
@@ -562,6 +817,7 @@
     });
     updateRotorWarnings(deltaTime);
     if (criticalFailureRotorIndex >= 0) {
+      audioManager.criticalFailure();
       finishCurrentLevel("DEFEAT", `Node ${criticalFailureRotorIndex + 1} reached the critical limit of ${levelConfig.criticalFailureRpm} RPM.`);
     }
   }
@@ -628,6 +884,7 @@
 
     rotor.pitchFeedbackDirection = direction > 0 ? 1 : -1;
     rotor.pitchFeedbackRemaining = PITCH_SETTINGS.feedbackDuration;
+    audioManager.pitchChange(direction, rotorIndex);
     renderScene();
     return true;
   }
@@ -1391,6 +1648,7 @@
         if (sessionState.level === 2) updateLevelTwo(deltaTime);
         else updateLevelOne(deltaTime);
       }
+      if (gameState === STATES.PLAYING) audioManager.updateGameplay(getActiveRotors(), couplingState.links);
     }
 
     if (gameState !== STATES.PAUSED) ambientTime += deltaTime;
@@ -1437,6 +1695,7 @@
   if (resizeObserver) resizeObserver.observe(stage);
   window.addEventListener("resize", resizeCanvas);
   window.addEventListener("keydown", (event) => {
+    audioManager.userGesture();
     const key = event.key.toLowerCase();
     const code = event.code || event.key;
     const selectedIndex = key === "1" ? 0 : key === "2" ? 1 : key === "3" ? 2 : -1;
@@ -1479,7 +1738,10 @@
   window.addEventListener("blur", clearTransientInput);
   window.addEventListener("pointerup", () => { pointerIsDown = false; });
   window.addEventListener("pointercancel", () => { pointerIsDown = false; });
-  stage.addEventListener("pointerdown", () => { pointerIsDown = true; });
+  stage.addEventListener("pointerdown", () => {
+    pointerIsDown = true;
+    audioManager.userGesture();
+  });
   stage.addEventListener("pointerup", () => { pointerIsDown = false; });
   stage.addEventListener("pointercancel", () => { pointerIsDown = false; });
   document.addEventListener("visibilitychange", () => {
@@ -1488,11 +1750,13 @@
     if (pageVisible) requestNextFrame();
     else {
       clearTransientInput();
+      audioManager.suspend();
       stopAnimationLoop();
     }
   });
   window.addEventListener("pagehide", () => {
     clearTransientInput();
+    audioManager.suspend();
     stopAnimationLoop();
   });
   window.addEventListener("pageshow", (event) => {
