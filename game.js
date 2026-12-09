@@ -47,7 +47,7 @@
   const STATE_PRESENTATION = Object.freeze({
     MENU: Object.freeze({ label: "MENU READY", caption: "THE CONCERT HALL", detail: "NO SESSION ACTIVE", wash: "rgba(65, 43, 25, 0.08)" }),
     INSTRUCTIONS: Object.freeze({ label: "OPERATING BRIEF", caption: "GOVERNANCE PROTOCOL", detail: "1 / 2 SELECT  ·  ARROWS TUNE", wash: "rgba(24, 38, 55, 0.18)" }),
-    PLAYING: Object.freeze({ label: "SESSION ACTIVE", caption: "FOUNDATION SESSION", detail: "INDEPENDENT ROTOR PHYSICS", wash: "rgba(77, 54, 25, 0.16)" }),
+    PLAYING: Object.freeze({ label: "SESSION ACTIVE", caption: "COUPLED FLYWHEEL SESSION", detail: "SHAFT TORQUE TRANSFER ACTIVE", wash: "rgba(77, 54, 25, 0.16)" }),
     PAUSED: Object.freeze({ label: "SESSION HELD", caption: "PAUSED SESSION", detail: "STATE PRESERVED", wash: "rgba(5, 12, 22, 0.52)" }),
     VICTORY: Object.freeze({ label: "TEST PRESENTATION", caption: "VICTORY STATE", detail: "NO OBJECTIVE TRIGGER", wash: "rgba(19, 48, 36, 0.35)" }),
     DEFEAT: Object.freeze({ label: "TEST PRESENTATION", caption: "DEFEAT STATE", detail: "NO FAILURE TRIGGER", wash: "rgba(54, 17, 23, 0.4)" }),
@@ -72,6 +72,7 @@
     Object.freeze({ initialRpm: 540, driveTorque: 65, resistance: 0.07, inertia: 2.2 }),
     Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9 }),
   ]);
+  const COUPLING_CONFIG = Object.freeze({ stiffness: 0.01, damping: 0.12, maximumStep: 1 / 120 });
   const rotors = ROTOR_CONFIG.map((config) => ({
     ...config,
     rpm: config.initialRpm,
@@ -82,6 +83,7 @@
     pitchFeedbackRemaining: 0,
   }));
   let selectedRotorIndex = 0;
+  const couplingState = { relativeTwist: 0, torque: 0, speedDifference: 0 };
   let gameState = STATES.MENU;
   let sessionState = createFreshSessionState();
   const pressedKeys = new Set();
@@ -117,12 +119,15 @@
       rotor.pitchFeedbackRemaining = 0;
     });
     selectedRotorIndex = 0;
+    couplingState.relativeTwist = 0;
+    couplingState.torque = 0;
+    couplingState.speedDifference = 0;
   }
 
   function updateStatePresentation() {
     const presentation = STATE_PRESENTATION[gameState];
     if (menuPanelCopy) {
-      menuPanelCopy.textContent = "Tune each mallet pitch to change its flywheel's drive torque. Keep both independent speeds below their redlines.";
+      menuPanelCopy.textContent = "Tune each mallet pitch to change its flywheel's drive torque. A shared shaft transfers torque between them; keep both speeds below their redlines.";
     }
     if (instructionObjective) {
       instructionObjective.textContent = "Select a flywheel and change its mallet pitch. Higher pitches increase its drive torque; lower pitches reduce it.";
@@ -132,10 +137,10 @@
       instructionControlKeys[1].textContent = "1 / 2";
     }
     if (instructionsNote) {
-      instructionsNote.textContent = "Pitch controls are active in a session. Flywheel coupling, tide currents, and acoustic dampeners are reserved for later phases.";
+      instructionsNote.textContent = "Pitch controls and shaft coupling are active. Tide currents and acoustic dampeners are reserved for later phases.";
     }
     if (playingPanelCopy) {
-      playingPanelCopy.textContent = "Select either mallet and adjust its pitch to change that flywheel's drive torque. Coupled shaft effects and level-specific systems are reserved for later phases.";
+      playingPanelCopy.textContent = "Both flywheels share a damped shaft coupling. Adjust each mallet pitch to change its own drive torque; tides and acoustic dampeners are reserved for later phases.";
     }
     statePanels.forEach((panel) => {
       panel.hidden = panel.dataset.gameState !== gameState;
@@ -149,7 +154,7 @@
     const stateMessages = {
       MENU: "Main menu. Start a session or review the planned controls.",
       INSTRUCTIONS: "Instructions. Select a flywheel with 1 or 2, then adjust its pitch with the Up or Down arrow keys.",
-      PLAYING: "Session active. Independent flywheel speed simulation is running.",
+      PLAYING: "Coupled flywheel session active. The shaft transfers torque between both rotors.",
       PAUSED: "Session paused. State is preserved until resumed.",
       VICTORY: "Development test victory presentation. No gameplay objective triggered this state.",
       DEFEAT: "Development test defeat presentation. No gameplay failure triggered this state.",
@@ -216,31 +221,46 @@
     if (changed) renderScene();
   }
 
-  // Independent rotor model: constant drive torque, viscous resistance, and inertia.
-  // The analytical step avoids frame-rate-dependent integration drift.
-  function advanceRpm(rpm, config, deltaTime, driveTorqueOverride) {
-    if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
-    if (!Number.isFinite(deltaTime) || deltaTime <= 0) return clampRpm(rpm);
-
-    const inertia = Math.max(0.001, config.inertia);
-    const resistance = Math.max(0, config.resistance);
-    const driveTorque = Math.max(0, driveTorqueOverride ?? config.driveTorque);
-    let nextRpm;
-
-    if (resistance > 0) {
-      const equilibriumRpm = driveTorque / resistance;
-      const decay = Math.exp((-resistance / inertia) * deltaTime);
-      nextRpm = equilibriumRpm + (rpm - equilibriumRpm) * decay;
-    } else {
-      nextRpm = rpm + (driveTorque / inertia) * deltaTime;
-    }
-
-    return clampRpm(nextRpm);
-  }
-
   function clampRpm(rpm) {
     if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
     return Math.min(ROTOR_LIMITS.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rpm));
+  }
+
+  // Positive torque accelerates the left rotor and applies the same negative torque to the right.
+  function calculateCouplingTorque(leftRpm, rightRpm, relativeTwist) {
+    if (![leftRpm, rightRpm, relativeTwist].every(Number.isFinite)) return 0;
+    const relativeSpeed = rightRpm - leftRpm;
+    return COUPLING_CONFIG.stiffness * relativeTwist + COUPLING_CONFIG.damping * relativeSpeed;
+  }
+
+  function evaluateCoupledDerivative(state, driveTorqueLeft, driveTorqueRight) {
+    const leftRpm = clampRpm(state[0]);
+    const rightRpm = clampRpm(state[1]);
+    const relativeTwist = Number.isFinite(state[2]) ? state[2] : 0;
+    const couplingTorque = calculateCouplingTorque(leftRpm, rightRpm, relativeTwist);
+    return [
+      ((Number.isFinite(driveTorqueLeft) ? driveTorqueLeft : 0) - rotors[0].resistance * leftRpm + couplingTorque) / rotors[0].inertia,
+      ((Number.isFinite(driveTorqueRight) ? driveTorqueRight : 0) - rotors[1].resistance * rightRpm - couplingTorque) / rotors[1].inertia,
+      rightRpm - leftRpm,
+    ];
+  }
+
+  function addScaledDerivative(state, derivative, scale) {
+    return state.map((value, index) => value + derivative[index] * scale);
+  }
+
+  // RK4 integrates the two-rotor/shaft system together so internal torque is paired exactly.
+  function integrateCoupledStep(state, deltaTime, driveTorqueLeft, driveTorqueRight) {
+    const safeState = [clampRpm(state[0]), clampRpm(state[1]), Number.isFinite(state[2]) ? state[2] : 0];
+    if (!Number.isFinite(deltaTime) || deltaTime <= 0) return safeState;
+    const safeDriveLeft = Number.isFinite(driveTorqueLeft) ? driveTorqueLeft : 0;
+    const safeDriveRight = Number.isFinite(driveTorqueRight) ? driveTorqueRight : 0;
+    const k1 = evaluateCoupledDerivative(safeState, safeDriveLeft, safeDriveRight);
+    const k2 = evaluateCoupledDerivative(addScaledDerivative(safeState, k1, deltaTime / 2), safeDriveLeft, safeDriveRight);
+    const k3 = evaluateCoupledDerivative(addScaledDerivative(safeState, k2, deltaTime / 2), safeDriveLeft, safeDriveRight);
+    const k4 = evaluateCoupledDerivative(addScaledDerivative(safeState, k3, deltaTime), safeDriveLeft, safeDriveRight);
+    const result = safeState.map((value, index) => value + (deltaTime / 6) * (k1[index] + 2 * k2[index] + 2 * k3[index] + k4[index]));
+    return [clampRpm(result[0]), clampRpm(result[1]), Number.isFinite(result[2]) ? result[2] : 0];
   }
 
   function getRpmGaugeProgress(rpm) {
@@ -249,15 +269,30 @@
   }
 
   function updateRotorPhysics(deltaTime) {
-    rotors.forEach((rotor) => {
-      const torqueBlend = 1 - Math.exp(-PITCH_SETTINGS.torqueResponse * deltaTime);
-      const malletBlend = 1 - Math.exp(-PITCH_SETTINGS.malletResponse * deltaTime);
-      rotor.appliedPitchHz += (rotor.pitchHz - rotor.appliedPitchHz) * torqueBlend;
-      rotor.visualPitchHz += (rotor.pitchHz - rotor.visualPitchHz) * malletBlend;
-      rotor.pitchFeedbackRemaining = Math.max(0, rotor.pitchFeedbackRemaining - deltaTime);
-      const driveTorque = rotor.driveTorque * (rotor.appliedPitchHz / PITCH_SETTINGS.defaultHz);
-      rotor.rpm = advanceRpm(rotor.rpm, rotor, deltaTime, driveTorque);
-    });
+    if (!Number.isFinite(deltaTime) || deltaTime <= 0) return;
+    const stepCount = Math.max(1, Math.ceil(deltaTime / COUPLING_CONFIG.maximumStep));
+    const stepTime = deltaTime / stepCount;
+
+    for (let step = 0; step < stepCount; step += 1) {
+      rotors.forEach((rotor) => {
+        const torqueBlend = 1 - Math.exp(-PITCH_SETTINGS.torqueResponse * stepTime);
+        const malletBlend = 1 - Math.exp(-PITCH_SETTINGS.malletResponse * stepTime);
+        rotor.appliedPitchHz += (rotor.pitchHz - rotor.appliedPitchHz) * torqueBlend;
+        rotor.visualPitchHz += (rotor.pitchHz - rotor.visualPitchHz) * malletBlend;
+        rotor.pitchFeedbackRemaining = Math.max(0, rotor.pitchFeedbackRemaining - stepTime);
+      });
+
+      const state = [rotors[0].rpm, rotors[1].rpm, couplingState.relativeTwist];
+      const driveTorqueLeft = rotors[0].driveTorque * (rotors[0].appliedPitchHz / PITCH_SETTINGS.defaultHz);
+      const driveTorqueRight = rotors[1].driveTorque * (rotors[1].appliedPitchHz / PITCH_SETTINGS.defaultHz);
+      const next = integrateCoupledStep(state, stepTime, driveTorqueLeft, driveTorqueRight);
+      rotors[0].rpm = clampRpm(next[0]);
+      rotors[1].rpm = clampRpm(next[1]);
+      couplingState.relativeTwist = Number.isFinite(next[2]) ? next[2] : 0;
+    }
+
+    couplingState.speedDifference = rotors[1].rpm - rotors[0].rpm;
+    couplingState.torque = calculateCouplingTorque(rotors[0].rpm, rotors[1].rpm, couplingState.relativeTwist);
   }
 
   function adjustRotorPitch(rotorIndex, direction) {
@@ -418,7 +453,7 @@
     context.fillRect(0, 0, width, height);
   }
 
-  // Decorative machinery only. These values animate artwork and are not simulated speeds.
+  // Responsive two-node layout backed by the live rotor physics state.
   function getMachineLayout(width, height) {
     const radius = Math.max(18, Math.min(width * 0.145, height * 0.18));
     const centerY = height * 0.59;
@@ -470,6 +505,32 @@
     context.moveTo(left.x + layout.radius * 0.45, shaftY - halfWidth * 0.48);
     context.lineTo(right.x - layout.radius * 0.45, shaftY - halfWidth * 0.48);
     context.stroke();
+
+    const transferActivity = Math.min(1, Math.abs(couplingState.torque) / 70);
+    if (transferActivity > 0.002) {
+      const transferDirection = Math.sign(couplingState.torque);
+      const progress = (ambientTime % 0.9) / 0.9;
+      const shaftStart = left.x + layout.radius * 0.65;
+      const shaftEnd = right.x - layout.radius * 0.65;
+      const transferX = transferDirection > 0
+        ? shaftEnd - (shaftEnd - shaftStart) * progress
+        : shaftStart + (shaftEnd - shaftStart) * progress;
+      context.globalAlpha = 0.2 + transferActivity * 0.55;
+      context.strokeStyle = transferDirection > 0 ? "#e2c48c" : "#b2c5d0";
+      context.lineWidth = Math.max(1, layout.radius * 0.018);
+      context.beginPath();
+      context.moveTo(shaftStart, shaftY);
+      context.lineTo(shaftEnd, shaftY);
+      context.stroke();
+      context.beginPath();
+      context.arc(transferX, shaftY, Math.max(2, layout.radius * (0.035 + transferActivity * 0.025)), 0, Math.PI * 2);
+      context.fillStyle = transferDirection > 0 ? "#f0d29a" : "#c5d9e2";
+      context.shadowColor = context.fillStyle;
+      context.shadowBlur = layout.radius * 0.12 * transferActivity;
+      context.fill();
+      context.shadowBlur = 0;
+      context.globalAlpha = 1;
+    }
 
     [left.x + layout.radius * 0.52, right.x - layout.radius * 0.52].forEach((x) => {
       drawRoundedBox(x - layout.radius * 0.11, shaftY - halfWidth * 1.65, layout.radius * 0.22, halfWidth * 3.3, layout.radius * 0.035, "#48434a", "#a69372");
@@ -576,7 +637,7 @@
       drawBolt(Math.cos(angle) * radius * 0.94, Math.sin(angle) * radius * 0.94, Math.max(1.2, radius * 0.025));
     }
 
-    // The spokes rotate as a visual loop only; no angular-speed simulation is present.
+    // Spoke animation is decorative and remains separate from simulated RPM.
     context.rotate(rotation);
     const spokeCount = 6;
     for (let index = 0; index < spokeCount; index += 1) {
