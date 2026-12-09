@@ -45,6 +45,11 @@
     DEFEAT: Object.freeze({ label: "TEST PRESENTATION", caption: "DEFEAT STATE", detail: "NO FAILURE TRIGGER", wash: "rgba(54, 17, 23, 0.4)" }),
   });
   const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const VISUAL_MOTION = Object.freeze({
+    leftWheelRate: 0.34,
+    rightWheelRate: 0.34,
+    ambientCycle: 0.22,
+  });
   let gameState = STATES.MENU;
   let sessionState = createFreshSessionState();
   const pressedKeys = new Set();
@@ -53,6 +58,7 @@
   let sceneHeight = 0;
   let devicePixelRatio = 1;
   let ambientTime = 0;
+  const flywheelAngles = [0, Math.PI / 8];
   let previousTimestamp = null;
   let animationFrameId = null;
   let pageVisible = document.visibilityState !== "hidden";
@@ -277,13 +283,333 @@
   }
 
   function drawAmbientLight(width, height) {
-    const pulse = prefersReducedMotion ? 0.5 : 0.5 + Math.sin(ambientTime * 0.22) * 0.025;
+    const pulse = prefersReducedMotion ? 0.5 : 0.5 + Math.sin(ambientTime * VISUAL_MOTION.ambientCycle) * 0.025;
     const centerX = width / 2;
     const light = context.createRadialGradient(centerX, height * 0.5, 0, centerX, height * 0.5, width * 0.24);
     light.addColorStop(0, `rgba(192, 143, 89, ${pulse * 0.08})`);
     light.addColorStop(1, "rgba(192, 143, 89, 0)");
     context.fillStyle = light;
     context.fillRect(0, 0, width, height);
+  }
+
+  // Decorative machinery only. These values animate artwork and are not simulated speeds.
+  function getMachineLayout(width, height) {
+    const radius = Math.max(18, Math.min(width * 0.145, height * 0.18));
+    const centerY = height * 0.59;
+    return {
+      radius,
+      centerY,
+      nodes: [
+        { x: width * 0.29, y: centerY, label: "NODE 01", index: "01" },
+        { x: width * 0.71, y: centerY, label: "NODE 02", index: "02" },
+      ],
+    };
+  }
+
+  function drawShaft(layout) {
+    const [left, right] = layout.nodes;
+    const shaftY = layout.centerY;
+    const halfWidth = Math.max(5, layout.radius * 0.105);
+    const gradient = context.createLinearGradient(0, shaftY - halfWidth, 0, shaftY + halfWidth);
+    gradient.addColorStop(0, "#8b7d69");
+    gradient.addColorStop(0.24, "#38343a");
+    gradient.addColorStop(0.5, "#b2a080");
+    gradient.addColorStop(0.76, "#302d34");
+    gradient.addColorStop(1, "#111218");
+
+    context.save();
+    context.shadowColor = "rgba(0, 0, 0, 0.7)";
+    context.shadowBlur = layout.radius * 0.2;
+    context.fillStyle = gradient;
+    context.fillRect(left.x, shaftY - halfWidth, right.x - left.x, halfWidth * 2);
+    context.shadowBlur = 0;
+    context.strokeStyle = "rgba(235, 213, 177, 0.34)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(left.x + layout.radius * 0.45, shaftY - halfWidth * 0.48);
+    context.lineTo(right.x - layout.radius * 0.45, shaftY - halfWidth * 0.48);
+    context.stroke();
+
+    [left.x + layout.radius * 0.52, right.x - layout.radius * 0.52].forEach((x) => {
+      drawRoundedBox(x - layout.radius * 0.11, shaftY - halfWidth * 1.65, layout.radius * 0.22, halfWidth * 3.3, layout.radius * 0.035, "#48434a", "#a69372");
+      for (let bolt = -1; bolt <= 1; bolt += 1) {
+        drawBolt(x, shaftY + bolt * halfWidth * 0.8, Math.max(1, layout.radius * 0.018));
+      }
+    });
+    context.restore();
+  }
+
+  function drawRoundedBox(x, y, width, height, radius, fill, stroke) {
+    const corner = Math.min(radius, width / 2, height / 2);
+    context.beginPath();
+    context.moveTo(x + corner, y);
+    context.arcTo(x + width, y, x + width, y + height, corner);
+    context.arcTo(x + width, y + height, x, y + height, corner);
+    context.arcTo(x, y + height, x, y, corner);
+    context.arcTo(x, y, x + width, y, corner);
+    context.closePath();
+    context.fillStyle = fill;
+    context.fill();
+    context.strokeStyle = stroke;
+    context.lineWidth = 1;
+    context.stroke();
+  }
+
+  function drawBolt(x, y, radius) {
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.fillStyle = "#c0a980";
+    context.fill();
+    context.strokeStyle = "rgba(21, 20, 23, 0.9)";
+    context.lineWidth = Math.max(0.7, radius * 0.3);
+    context.stroke();
+    context.beginPath();
+    context.moveTo(x - radius * 0.5, y);
+    context.lineTo(x + radius * 0.5, y);
+    context.strokeStyle = "#403a37";
+    context.lineWidth = Math.max(0.5, radius * 0.18);
+    context.stroke();
+  }
+
+  function drawBearing(x, y, radius) {
+    const bearingRadius = radius * 0.19;
+    context.save();
+    context.shadowColor = "rgba(0, 0, 0, 0.8)";
+    context.shadowBlur = radius * 0.16;
+    const bearing = context.createRadialGradient(x - bearingRadius * 0.35, y - bearingRadius * 0.4, 1, x, y, bearingRadius);
+    bearing.addColorStop(0, "#b4a487");
+    bearing.addColorStop(0.3, "#4e4948");
+    bearing.addColorStop(0.72, "#25252b");
+    bearing.addColorStop(1, "#0c0e13");
+    context.fillStyle = bearing;
+    context.beginPath();
+    context.arc(x, y, bearingRadius, 0, Math.PI * 2);
+    context.fill();
+    context.shadowBlur = 0;
+    context.strokeStyle = "rgba(215, 190, 148, 0.75)";
+    context.lineWidth = Math.max(1, radius * 0.025);
+    context.stroke();
+    context.beginPath();
+    context.arc(x, y, bearingRadius * 0.48, 0, Math.PI * 2);
+    context.strokeStyle = "rgba(13, 14, 18, 0.9)";
+    context.lineWidth = radius * 0.045;
+    context.stroke();
+    context.restore();
+  }
+
+  function drawFlywheel(node, radius, rotation) {
+    const { x, y } = node;
+    context.save();
+    context.translate(x, y);
+
+    // Heavy outer rim and machined edge.
+    const rim = context.createRadialGradient(-radius * 0.3, -radius * 0.42, radius * 0.08, 0, 0, radius);
+    rim.addColorStop(0, "#77706a");
+    rim.addColorStop(0.48, "#3d3a3e");
+    rim.addColorStop(0.78, "#191a20");
+    rim.addColorStop(0.94, "#88806f");
+    rim.addColorStop(1, "#25252b");
+    context.fillStyle = rim;
+    context.beginPath();
+    context.arc(0, 0, radius, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = "rgba(219, 194, 153, 0.78)";
+    context.lineWidth = Math.max(1.4, radius * 0.035);
+    context.stroke();
+
+    context.beginPath();
+    context.arc(0, 0, radius * 0.88, 0, Math.PI * 2);
+    context.strokeStyle = "rgba(7, 8, 12, 0.9)";
+    context.lineWidth = Math.max(2, radius * 0.09);
+    context.stroke();
+    context.beginPath();
+    context.arc(0, 0, radius * 0.82, 0, Math.PI * 2);
+    context.strokeStyle = "rgba(204, 175, 132, 0.38)";
+    context.lineWidth = Math.max(1, radius * 0.018);
+    context.stroke();
+
+    // Evenly spaced rivets keep the wheel legible at small canvas sizes.
+    const rivetCount = radius < 32 ? 8 : 12;
+    for (let index = 0; index < rivetCount; index += 1) {
+      const angle = (index / rivetCount) * Math.PI * 2;
+      drawBolt(Math.cos(angle) * radius * 0.94, Math.sin(angle) * radius * 0.94, Math.max(1.2, radius * 0.025));
+    }
+
+    // The spokes rotate as a visual loop only; no angular-speed simulation is present.
+    context.rotate(rotation);
+    const spokeCount = 6;
+    for (let index = 0; index < spokeCount; index += 1) {
+      context.rotate((Math.PI * 2) / spokeCount);
+      const spoke = context.createLinearGradient(0, -radius * 0.08, 0, -radius * 0.74);
+      spoke.addColorStop(0, "#b39a72");
+      spoke.addColorStop(0.22, "#625b55");
+      spoke.addColorStop(1, "#28282e");
+      context.fillStyle = spoke;
+      context.beginPath();
+      context.moveTo(-radius * 0.07, -radius * 0.14);
+      context.lineTo(radius * 0.07, -radius * 0.14);
+      context.lineTo(radius * 0.12, -radius * 0.75);
+      context.lineTo(-radius * 0.12, -radius * 0.75);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = "rgba(231, 210, 174, 0.22)";
+      context.lineWidth = Math.max(0.6, radius * 0.012);
+      context.stroke();
+    }
+    context.rotate(-rotation);
+    context.beginPath();
+    context.arc(0, 0, radius * 0.66, 0, Math.PI * 2);
+    context.strokeStyle = "rgba(8, 9, 13, 0.8)";
+    context.lineWidth = Math.max(2, radius * 0.035);
+    context.stroke();
+    context.restore();
+
+    drawBearing(x, y, radius);
+    context.save();
+    context.fillStyle = "rgba(3, 4, 7, 0.64)";
+    context.beginPath();
+    context.ellipse(x, y + radius * 1.12, radius * 0.82, radius * 0.17, 0, 0, Math.PI * 2);
+    context.fill();
+    drawRoundedBox(x - radius * 0.52, y + radius * 0.78, radius * 1.04, radius * 0.38, radius * 0.055, "#29272b", "#8a795e");
+    context.restore();
+  }
+
+  function drawTachometer(node, radius, index) {
+    const gaugeRadius = radius * 0.78;
+    const centerX = node.x;
+    const centerY = node.y - radius * 1.56;
+    const startAngle = Math.PI;
+    const endAngle = Math.PI * 2;
+    const redlineStart = startAngle + (endAngle - startAngle) * 0.78;
+
+    context.save();
+    context.lineCap = "round";
+    context.beginPath();
+    context.arc(centerX, centerY, gaugeRadius, startAngle, endAngle);
+    context.strokeStyle = "rgba(8, 9, 13, 0.88)";
+    context.lineWidth = Math.max(4, radius * 0.14);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, gaugeRadius, startAngle, redlineStart);
+    context.strokeStyle = "rgba(197, 163, 108, 0.85)";
+    context.lineWidth = Math.max(2, radius * 0.06);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, gaugeRadius, redlineStart, endAngle);
+    context.strokeStyle = "rgba(172, 92, 76, 0.95)";
+    context.lineWidth = Math.max(3, radius * 0.09);
+    context.stroke();
+
+    for (let tick = 0; tick <= 10; tick += 1) {
+      const progress = tick / 10;
+      const angle = startAngle + (endAngle - startAngle) * progress;
+      const outer = gaugeRadius + radius * 0.075;
+      const inner = outer - radius * (tick % 2 === 0 ? 0.14 : 0.085);
+      context.beginPath();
+      context.moveTo(centerX + Math.cos(angle) * inner, centerY + Math.sin(angle) * inner);
+      context.lineTo(centerX + Math.cos(angle) * outer, centerY + Math.sin(angle) * outer);
+      context.strokeStyle = progress >= 0.8 ? "#d99886" : "rgba(234, 222, 202, 0.82)";
+      context.lineWidth = tick % 2 === 0 ? Math.max(1.2, radius * 0.018) : Math.max(0.8, radius * 0.012);
+      context.stroke();
+    }
+
+    const referencePosition = index === 0 ? 0.57 : 0.63;
+    const needleAngle = startAngle + (endAngle - startAngle) * referencePosition;
+    context.beginPath();
+    context.moveTo(centerX, centerY);
+    context.lineTo(centerX + Math.cos(needleAngle) * gaugeRadius * 0.77, centerY + Math.sin(needleAngle) * gaugeRadius * 0.77);
+    context.strokeStyle = "#ead5ad";
+    context.lineWidth = Math.max(1.3, radius * 0.025);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, Math.max(2, radius * 0.055), 0, Math.PI * 2);
+    context.fillStyle = "#c7a86f";
+    context.fill();
+
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.font = `600 ${Math.max(6, radius * 0.105)}px Consolas, monospace`;
+    context.fillStyle = "rgba(235, 224, 206, 0.84)";
+    context.fillText(`TACHOMETER ${node.index}`, centerX, centerY + gaugeRadius * 0.43);
+    context.font = `600 ${Math.max(5, radius * 0.073)}px Consolas, monospace`;
+    context.fillStyle = "#d99a86";
+    context.fillText("REDLINE", centerX + Math.cos(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15, centerY + Math.sin(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15);
+    context.restore();
+  }
+
+  function drawMalletAndPitch(node, radius, index) {
+    const barY = node.y + radius * 1.43;
+    const barWidth = radius * 1.12;
+    const malletX = node.x + (index === 0 ? -1 : 1) * radius * 0.58;
+    const malletTop = node.y - radius * 0.88;
+    const malletBottom = node.y + radius * 0.52;
+
+    context.save();
+    context.lineCap = "round";
+    context.strokeStyle = "rgba(11, 11, 15, 0.85)";
+    context.lineWidth = Math.max(4, radius * 0.085);
+    context.beginPath();
+    context.moveTo(malletX, malletTop);
+    context.lineTo(malletX + radius * 0.1, malletBottom);
+    context.stroke();
+    context.strokeStyle = "#aa9068";
+    context.lineWidth = Math.max(1.5, radius * 0.026);
+    context.beginPath();
+    context.moveTo(malletX - radius * 0.06, malletTop);
+    context.lineTo(malletX + radius * 0.04, malletBottom);
+    context.stroke();
+    drawRoundedBox(malletX - radius * 0.19, malletTop - radius * 0.1, radius * 0.38, radius * 0.18, radius * 0.08, "#8b7054", "#d1b788");
+
+    // A small marimba key and pitch rail are illustrative, not interactive controls.
+    drawRoundedBox(node.x - barWidth / 2, barY, barWidth, radius * 0.16, radius * 0.045, "#6c4b37", "#c49c68");
+    context.fillStyle = "rgba(235, 207, 164, 0.5)";
+    context.fillRect(node.x - barWidth * 0.37, barY + radius * 0.035, barWidth * 0.74, Math.max(1, radius * 0.018));
+
+    const railY = barY + radius * 0.34;
+    const railWidth = radius * 0.82;
+    context.strokeStyle = "rgba(177, 161, 139, 0.72)";
+    context.lineWidth = Math.max(1.4, radius * 0.028);
+    context.beginPath();
+    context.moveTo(node.x - railWidth / 2, railY);
+    context.lineTo(node.x + railWidth / 2, railY);
+    context.stroke();
+    for (let tick = 0; tick < 5; tick += 1) {
+      const x = node.x - railWidth / 2 + (railWidth * tick) / 4;
+      context.beginPath();
+      context.moveTo(x, railY - radius * 0.07);
+      context.lineTo(x, railY + radius * 0.07);
+      context.strokeStyle = "rgba(208, 182, 143, 0.65)";
+      context.lineWidth = 1;
+      context.stroke();
+    }
+    context.beginPath();
+    context.arc(node.x + (index === 0 ? -1 : 1) * railWidth * 0.12, railY, Math.max(2.5, radius * 0.06), 0, Math.PI * 2);
+    context.fillStyle = "#d0ac73";
+    context.fill();
+
+    context.textAlign = "center";
+    context.textBaseline = "top";
+    context.font = `600 ${Math.max(5, radius * 0.07)}px Consolas, monospace`;
+    context.fillStyle = "rgba(226, 212, 189, 0.68)";
+    context.fillText(`PITCH ${index === 0 ? "I" : "II"}`, node.x, railY + radius * 0.13);
+    context.restore();
+  }
+
+  function drawMachine(width, height) {
+    const layout = getMachineLayout(width, height);
+    drawShaft(layout);
+    layout.nodes.forEach((node, index) => {
+      drawTachometer(node, layout.radius, index);
+      drawFlywheel(node, layout.radius, flywheelAngles[index]);
+      drawMalletAndPitch(node, layout.radius, index);
+      context.save();
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.font = `600 ${Math.max(6, layout.radius * 0.105)}px Consolas, monospace`;
+      context.fillStyle = "rgba(235, 224, 206, 0.82)";
+      context.fillText(node.label, node.x, node.y + layout.radius * 1.94);
+      context.restore();
+    });
   }
 
   function renderScene() {
@@ -294,6 +620,7 @@
     drawSidePillars(sceneWidth, sceneHeight);
     drawFloorPerspective(sceneWidth, sceneHeight);
     drawStageDais(sceneWidth, sceneHeight);
+    drawMachine(sceneWidth, sceneHeight);
     drawAmbientLight(sceneWidth, sceneHeight);
     drawStateTreatment(sceneWidth, sceneHeight);
   }
@@ -313,7 +640,12 @@
 
   // Animation loop: ambient scene timing only; gameplay systems are not implemented yet.
   function update(deltaTime) {
-    if (gameState !== STATES.PAUSED) ambientTime += deltaTime;
+    if (gameState === STATES.PAUSED || deltaTime <= 0) return;
+    ambientTime += deltaTime;
+    if (!prefersReducedMotion) {
+      flywheelAngles[0] = (flywheelAngles[0] + VISUAL_MOTION.leftWheelRate * deltaTime) % (Math.PI * 2);
+      flywheelAngles[1] = (flywheelAngles[1] + VISUAL_MOTION.rightWheelRate * deltaTime) % (Math.PI * 2);
+    }
   }
 
   function frame(timestamp) {
