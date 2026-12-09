@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#090a10">
+    <meta name="description" content="G0750 Marimba Tachometer — a mechanical rhythm and speed-governance arcade game.">
+    <title>Marimba Tachometer — G0750</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="game.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#game-scene">Skip to the game scene</a>
+
+    <main class="app-shell">
+      <header class="site-header">
+        <a class="brand" href="#top" aria-label="Marimba Tachometer home">
+          <span class="brand-mark" aria-hidden="true">MT</span>
+          <span class="brand-copy">
+            <span class="brand-title">MARIMBA TACHOMETER</span>
+            <span class="brand-subtitle">MECHANICAL RHYTHM / G0750</span>
+          </span>
+        </a>
+        <div class="phase-indicator" aria-label="Development phase 1: foundation">
+          <span class="phase-light" aria-hidden="true"></span>
+          <span>PHASE 01 <span class="phase-divider">/</span> FOUNDATION</span>
+        </div>
+      </header>
+
+      <section class="intro" id="top" aria-labelledby="scene-title">
+        <p class="eyebrow"><span class="eyebrow-rule" aria-hidden="true"></span> G0750 / CHAMBER PREVIEW</p>
+        <h1 id="scene-title">A machine tuned<br><span>against the dark.</span></h1>
+        <p class="intro-copy">A marimba-like engine room waits in silence. Its coupled machinery and playable tachometers will arrive in later phases.</p>
+      </section>
+
+      <section class="scene-frame" id="game-scene" aria-labelledby="scene-label">
+        <h2 class="visually-hidden" id="scene-label">Mechanical amphitheater scene preview</h2>
+        <canvas
+          id="game-canvas"
+          width="1280"
+          height="720"
+          tabindex="0"
+          aria-label="An atmospheric, empty mechanical amphitheater. Interactive game systems are not active yet."
+        >
+          Your browser does not support the HTML5 Canvas. The Marimba Tachometer scene requires a modern browser.
+        </canvas>
+        <div class="scene-vignette" aria-hidden="true"></div>
+        <div class="scene-label" aria-hidden="true">
+          <span class="scene-index">ENVIRONMENT STUDY <span>001</span></span>
+          <span class="scene-state"><span class="scene-state-dot"></span> SIMULATION INACTIVE</span>
+        </div>
+        <div class="scene-caption" aria-hidden="true">
+          <span>THE CONCERT HALL</span>
+          <span>NO MECHANISMS ENGAGED</span>
+        </div>
+      </section>
+
+      <div class="status-line" id="game-status" role="status" aria-live="polite" aria-atomic="true">
+        Phase 01 foundation scene ready. Gameplay systems are not active yet.
+      </div>
+
+      <footer class="site-footer">
+        <span>G0750 <span class="footer-separator">/</span> MARIMBA TACHOMETER</span>
+        <span>FOUNDATION BUILD <span class="footer-separator">/</span> CANVAS ENGINE</span>
+      </footer>
+    </main>
+  </body>
+</html>
