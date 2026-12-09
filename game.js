@@ -146,10 +146,14 @@
     warningPulseTime: 0,
     warningPulse: 0,
   }));
+  const levelOneRotors = rotors.slice(0, 2);
+  const levelTwoRotors = rotors;
   let selectedRotorIndex = 0;
   const couplingState = {
     links: Array.from({ length: 2 }, () => ({ relativeTwist: 0, torque: 0, speedDifference: 0 })),
   };
+  const levelOneLinks = [couplingState.links[0]];
+  const levelTwoLinks = couplingState.links;
   let gameState = STATES.MENU;
   let selectedLevel = 1;
   let sessionState = createFreshSessionState();
@@ -427,7 +431,7 @@
   }
 
   function getActiveRotors() {
-    return sessionState.level === 2 ? rotors : rotors.slice(0, 2);
+    return sessionState.level === 2 ? levelTwoRotors : levelOneRotors;
   }
 
   function getActiveLevelConfig() {
@@ -831,39 +835,41 @@
   function updateRotorWarnings(deltaTime) {
     if (gameState !== STATES.PLAYING || deltaTime <= 0) return;
 
-    getActiveRotors().forEach((rotor) => {
+    const activeRotors = getActiveRotors();
+    for (let index = 0; index < activeRotors.length; index += 1) {
+      const rotor = activeRotors[index];
       const danger = getRotorDanger(rotor.rpm, rotor);
       const previousWarningState = rotor.warningState;
       rotor.warningState = danger.state;
       rotor.dangerPercent = danger.dangerPercent;
       if (danger.state !== previousWarningState && danger.state !== "SAFE") {
-        audioManager.warning(danger.state, getActiveRotors().indexOf(rotor));
+        audioManager.warning(danger.state, index);
         const warningDescription = danger.state === "UNDERSPEED" ? "low RPM warning" : danger.state === "REDLINE" ? "redline" : "high RPM warning";
-        announceStatus(`Flywheel ${getActiveRotors().indexOf(rotor) + 1} at ${Math.round(rotor.rpm)} RPM: ${warningDescription}. Adjust pitch to recover.`);
+        announceStatus(`Flywheel ${index + 1} at ${Math.round(rotor.rpm)} RPM: ${warningDescription}. Adjust pitch to recover.`);
       } else if (danger.state === "SAFE" && previousWarningState !== "SAFE") {
-        announceStatus(`Flywheel ${getActiveRotors().indexOf(rotor) + 1} recovered to its safe RPM range at ${Math.round(rotor.rpm)} RPM.`);
+        announceStatus(`Flywheel ${index + 1} recovered to its safe RPM range at ${Math.round(rotor.rpm)} RPM.`);
       }
       if (danger.state === "SAFE") {
         rotor.warningPulseTime = 0;
         rotor.warningPulse = 0;
-        return;
+        continue;
       }
 
       rotor.warningPulseTime = (rotor.warningPulseTime + deltaTime) % (Math.PI * 2);
       if (prefersReducedMotion) {
         rotor.warningPulseTime = 0;
         rotor.warningPulse = 0.5;
-        return;
+        continue;
       }
       const pulseStrength = danger.state === "REDLINE" ? 0.12 : 0.06;
       rotor.warningPulse = 0.78 + Math.sin(rotor.warningPulseTime * 1.8) * pulseStrength;
-    });
+    }
   }
 
   function updateRotorPhysics(deltaTime) {
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return;
     const activeRotors = getActiveRotors();
-    const activeLinks = couplingState.links.slice(0, activeRotors.length - 1);
+    const activeLinks = sessionState.level === 2 ? levelTwoLinks : levelOneLinks;
     const levelConfig = getActiveLevelConfig();
     const stepCount = Math.max(1, Math.ceil(deltaTime / COUPLING_CONFIG.maximumStep));
     const stepTime = deltaTime / stepCount;
