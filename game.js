@@ -6,6 +6,8 @@
   const stage = document.querySelector(".scene-frame");
   const status = document.getElementById("game-status");
   const statePanels = Array.from(document.querySelectorAll(".state-panel"));
+  const playingPanelCopy = statePanels.find((panel) => panel.dataset.gameState === "PLAYING")
+    ?.querySelector("p:nth-of-type(2)");
   const sceneIndexState = document.getElementById("scene-index-state");
   const sceneStateLabel = document.getElementById("scene-state-label");
   const sceneCaptionTitle = document.getElementById("scene-caption-title");
@@ -39,7 +41,7 @@
   const STATE_PRESENTATION = Object.freeze({
     MENU: Object.freeze({ label: "MENU READY", caption: "THE CONCERT HALL", detail: "NO SESSION ACTIVE", wash: "rgba(65, 43, 25, 0.08)" }),
     INSTRUCTIONS: Object.freeze({ label: "OPERATING BRIEF", caption: "GOVERNANCE PROTOCOL", detail: "PLANNED CONTROLS", wash: "rgba(24, 38, 55, 0.18)" }),
-    PLAYING: Object.freeze({ label: "SESSION ACTIVE", caption: "FOUNDATION SESSION", detail: "SIMULATION NOT ACTIVE", wash: "rgba(77, 54, 25, 0.16)" }),
+    PLAYING: Object.freeze({ label: "SESSION ACTIVE", caption: "FOUNDATION SESSION", detail: "INDEPENDENT ROTOR PHYSICS", wash: "rgba(77, 54, 25, 0.16)" }),
     PAUSED: Object.freeze({ label: "SESSION HELD", caption: "PAUSED SESSION", detail: "STATE PRESERVED", wash: "rgba(5, 12, 22, 0.52)" }),
     VICTORY: Object.freeze({ label: "TEST PRESENTATION", caption: "VICTORY STATE", detail: "NO OBJECTIVE TRIGGER", wash: "rgba(19, 48, 36, 0.35)" }),
     DEFEAT: Object.freeze({ label: "TEST PRESENTATION", caption: "DEFEAT STATE", detail: "NO FAILURE TRIGGER", wash: "rgba(54, 17, 23, 0.4)" }),
@@ -50,6 +52,12 @@
     rightWheelRate: 0.34,
     ambientCycle: 0.22,
   });
+  const ROTOR_LIMITS = Object.freeze({ minimumRpm: 120, redlineRpm: 1800, warningRpm: 1500 });
+  const ROTOR_CONFIG = Object.freeze([
+    Object.freeze({ initialRpm: 540, driveTorque: 65, resistance: 0.07, inertia: 2.2 }),
+    Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9 }),
+  ]);
+  const rotors = ROTOR_CONFIG.map((config) => ({ ...config, rpm: config.initialRpm }));
   let gameState = STATES.MENU;
   let sessionState = createFreshSessionState();
   const pressedKeys = new Set();
@@ -64,7 +72,7 @@
   let pageVisible = document.visibilityState !== "hidden";
 
   function createFreshSessionState() {
-    // Reserved for later gameplay phases; Phase 02 has no simulation variables.
+    // Objectives and level-specific state will be added separately from rotor physics.
     return Object.create(null);
   }
 
@@ -76,10 +84,14 @@
   function resetSession() {
     clearTransientInput();
     sessionState = createFreshSessionState();
+    rotors.forEach((rotor) => { rotor.rpm = rotor.initialRpm; });
   }
 
   function updateStatePresentation() {
     const presentation = STATE_PRESENTATION[gameState];
+    if (playingPanelCopy) {
+      playingPanelCopy.textContent = "Two independent flywheels respond to drive torque and friction. Coupling, pitch controls, and level-specific effects are reserved for later phases.";
+    }
     statePanels.forEach((panel) => {
       panel.hidden = panel.dataset.gameState !== gameState;
     });
@@ -92,7 +104,7 @@
     const stateMessages = {
       MENU: "Main menu. Start a session or review the planned controls.",
       INSTRUCTIONS: "Instructions. The objective and planned controls are shown.",
-      PLAYING: "Session active. Gameplay systems are not implemented yet.",
+      PLAYING: "Session active. Independent flywheel speed simulation is running.",
       PAUSED: "Session paused. State is preserved until resumed.",
       VICTORY: "Development test victory presentation. No gameplay objective triggered this state.",
       DEFEAT: "Development test defeat presentation. No gameplay failure triggered this state.",
@@ -157,6 +169,44 @@
     context.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
 
     if (changed) renderScene();
+  }
+
+  // Independent rotor model: constant drive torque, viscous resistance, and inertia.
+  // The analytical step avoids frame-rate-dependent integration drift.
+  function advanceRpm(rpm, config, deltaTime) {
+    if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
+    if (!Number.isFinite(deltaTime) || deltaTime <= 0) return clampRpm(rpm);
+
+    const inertia = Math.max(0.001, config.inertia);
+    const resistance = Math.max(0, config.resistance);
+    const driveTorque = Math.max(0, config.driveTorque);
+    let nextRpm;
+
+    if (resistance > 0) {
+      const equilibriumRpm = driveTorque / resistance;
+      const decay = Math.exp((-resistance / inertia) * deltaTime);
+      nextRpm = equilibriumRpm + (rpm - equilibriumRpm) * decay;
+    } else {
+      nextRpm = rpm + (driveTorque / inertia) * deltaTime;
+    }
+
+    return clampRpm(nextRpm);
+  }
+
+  function clampRpm(rpm) {
+    if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
+    return Math.min(ROTOR_LIMITS.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rpm));
+  }
+
+  function getRpmGaugeProgress(rpm) {
+    const range = ROTOR_LIMITS.redlineRpm - ROTOR_LIMITS.minimumRpm;
+    return Math.min(1, Math.max(0, (clampRpm(rpm) - ROTOR_LIMITS.minimumRpm) / range));
+  }
+
+  function updateRotorPhysics(deltaTime) {
+    rotors.forEach((rotor) => {
+      rotor.rpm = advanceRpm(rotor.rpm, rotor, deltaTime);
+    });
   }
 
   // Scene rendering: amphitheater architecture and ambient light only.
@@ -300,8 +350,8 @@
       radius,
       centerY,
       nodes: [
-        { x: width * 0.29, y: centerY, label: "NODE 01", index: "01" },
-        { x: width * 0.71, y: centerY, label: "NODE 02", index: "02" },
+        { x: width * 0.29, y: centerY, label: "NODE 01", index: "01", rpm: rotors[0].rpm },
+        { x: width * 0.71, y: centerY, label: "NODE 02", index: "02", rpm: rotors[1].rpm },
       ],
     };
   }
@@ -480,7 +530,9 @@
     const centerY = node.y - radius * 1.56;
     const startAngle = Math.PI;
     const endAngle = Math.PI * 2;
-    const redlineStart = startAngle + (endAngle - startAngle) * 0.78;
+    const rpmRange = ROTOR_LIMITS.redlineRpm - ROTOR_LIMITS.minimumRpm;
+    const redlineProgress = (ROTOR_LIMITS.warningRpm - ROTOR_LIMITS.minimumRpm) / rpmRange;
+    const redlineStart = startAngle + (endAngle - startAngle) * redlineProgress;
 
     context.save();
     context.lineCap = "round";
@@ -513,8 +565,8 @@
       context.stroke();
     }
 
-    const referencePosition = index === 0 ? 0.57 : 0.63;
-    const needleAngle = startAngle + (endAngle - startAngle) * referencePosition;
+    const rpmProgress = getRpmGaugeProgress(node.rpm);
+    const needleAngle = startAngle + (endAngle - startAngle) * rpmProgress;
     context.beginPath();
     context.moveTo(centerX, centerY);
     context.lineTo(centerX + Math.cos(needleAngle) * gaugeRadius * 0.77, centerY + Math.sin(needleAngle) * gaugeRadius * 0.77);
@@ -534,6 +586,18 @@
     context.font = `600 ${Math.max(5, radius * 0.073)}px Consolas, monospace`;
     context.fillStyle = "#d99a86";
     context.fillText("REDLINE", centerX + Math.cos(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15, centerY + Math.sin(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15);
+    context.restore();
+  }
+
+  function drawRpmReadout(node, radius) {
+    context.save();
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.font = `700 ${Math.max(8, radius * 0.17)}px Consolas, monospace`;
+    context.fillStyle = "rgba(242, 226, 199, 0.96)";
+    context.shadowColor = "rgba(0, 0, 0, 0.9)";
+    context.shadowBlur = Math.max(2, radius * 0.08);
+    context.fillText(`${Math.round(node.rpm)} RPM`, node.x, node.y + radius * 1.3);
     context.restore();
   }
 
@@ -601,6 +665,7 @@
     layout.nodes.forEach((node, index) => {
       drawTachometer(node, layout.radius, index);
       drawFlywheel(node, layout.radius, flywheelAngles[index]);
+      drawRpmReadout(node, layout.radius);
       drawMalletAndPitch(node, layout.radius, index);
       context.save();
       context.textAlign = "center";
@@ -638,11 +703,13 @@
     context.restore();
   }
 
-  // Animation loop: ambient scene timing only; gameplay systems are not implemented yet.
+  // Rotor physics advances only during a live session; presentation motion stays separate.
   function update(deltaTime) {
-    if (gameState === STATES.PAUSED || deltaTime <= 0) return;
-    ambientTime += deltaTime;
-    if (!prefersReducedMotion) {
+    if (deltaTime <= 0) return;
+    if (gameState === STATES.PLAYING) updateRotorPhysics(deltaTime);
+
+    if (gameState !== STATES.PAUSED) ambientTime += deltaTime;
+    if (gameState !== STATES.PAUSED && !prefersReducedMotion) {
       flywheelAngles[0] = (flywheelAngles[0] + VISUAL_MOTION.leftWheelRate * deltaTime) % (Math.PI * 2);
       flywheelAngles[1] = (flywheelAngles[1] + VISUAL_MOTION.rightWheelRate * deltaTime) % (Math.PI * 2);
     }
