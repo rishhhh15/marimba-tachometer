@@ -85,6 +85,20 @@
     torque: 24,
     reversalResponse: 1.1,
   });
+  const DAMPENER_CONFIG = Object.freeze({
+    cycleDuration: 23,
+    warningDuration: 3.5,
+    activeDuration: 4.5,
+    recoveryDuration: 3,
+    disturbanceTorque: 30,
+    rampDuration: 0.7,
+    // 23 seconds is intentionally incommensurate with the 18-second tide phases.
+    affectedNodePatterns: Object.freeze([
+      Object.freeze([1]),
+      Object.freeze([0, 2]),
+      Object.freeze([0, 1, 2]),
+    ]),
+  });
   const LEVEL_ONE_CONFIG = Object.freeze({
     countdownSeconds: 90,
     objectiveSeconds: 30,
@@ -143,6 +157,14 @@
     return {
       level: selectedLevel,
       tide: { direction: "EBB", phaseElapsed: 0, torque: 0 },
+      dampener: {
+        elapsed: 0,
+        phase: "IDLE",
+        phaseRemaining: DAMPENER_CONFIG.cycleDuration - DAMPENER_CONFIG.warningDuration - DAMPENER_CONFIG.activeDuration - DAMPENER_CONFIG.recoveryDuration,
+        intensity: 0,
+        eventIndex: 0,
+        affectedNodes: DAMPENER_CONFIG.affectedNodePatterns[0],
+      },
       levelOne: createLevelRun(LEVEL_ONE_CONFIG),
       levelTwo: createLevelRun(LEVEL_TWO_CONFIG),
     };
@@ -206,7 +228,7 @@
     const presentation = STATE_PRESENTATION[gameState];
     if (menuPanelCopy) {
       menuPanelCopy.textContent = selectedLevel === 2
-        ? "Level 2 selected: govern three coupled flywheels through alternating ebb and flood currents. Press 1 or 2 to choose a level."
+        ? "Level 2 selected: govern three coupled flywheels through alternating tides and off-beat acoustic dampener events. Press 1 or 2 to choose a level."
         : "Level 1 selected: govern two coupled flywheels and keep both in their safe speed bands. Press 1 or 2 to choose a level.";
     }
     if (instructionObjective) {
@@ -219,11 +241,11 @@
       instructionControlKeys[1].textContent = selectedLevel === 2 ? "1 / 2 / 3" : "1 / 2";
     }
     if (instructionsNote) {
-      instructionsNote.textContent = "Pitch controls and shaft coupling are active. Level 2 adds alternating ebb and flood currents; acoustic dampeners are reserved for a later phase.";
+      instructionsNote.textContent = "Level 2 adds alternating ebb/flood currents and predictable off-beat acoustic dampeners that temporarily drag their marked nodes.";
     }
     if (playingPanelCopy) {
       playingPanelCopy.textContent = sessionState.level === 2
-        ? `Level 2 objective: hold all three nodes in their safe RPM bands for ${LEVEL_TWO_CONFIG.objectiveSeconds} continuous seconds. Govern all three pitches through the ebb/flood current before the ${LEVEL_TWO_CONFIG.countdownSeconds}-second timer expires.`
+        ? `Level 2 objective: hold all three nodes in their safe RPM bands for ${LEVEL_TWO_CONFIG.objectiveSeconds} continuous seconds. Govern all three pitches through ebb/flood currents and off-beat dampener windows before the ${LEVEL_TWO_CONFIG.countdownSeconds}-second timer expires.`
         : `Level 1 objective: keep both flywheels in their safe RPM bands for ${LEVEL_ONE_CONFIG.objectiveSeconds} continuous seconds before the ${LEVEL_ONE_CONFIG.countdownSeconds}-second timer expires. Tide and dampeners are inactive.`;
     }
     statePanels.forEach((panel) => {
@@ -249,7 +271,7 @@
         ? "Instructions. Select a flywheel with 1, 2 or 3, then adjust its pitch with the Up or Down arrow keys."
         : "Instructions. Select a flywheel with 1 or 2, then adjust its pitch with the Up or Down arrow keys.",
       PLAYING: sessionState.level === 2
-        ? "Level 2 active. Three coupled nodes respond independently to pitch controls and alternating ebb/flood currents."
+        ? "Level 2 active. Three coupled nodes respond to pitch, tides, and predictable acoustic dampener windows."
         : "Level 1 active. Tide current is inactive; the shaft transfers torque between both rotors.",
       PAUSED: "Session paused. State is preserved until resumed.",
       VICTORY: hasLevelResult ? `Level ${sessionState.level} complete. ${activeResult.message} Final score: ${Math.floor(activeResult.score)}.`
@@ -374,13 +396,68 @@
     return Number.isFinite(tide.torque) ? tide.torque : 0;
   }
 
-  function evaluateCoupledDerivative(state, driveTorques, activeRotors, tideTorque = 0) {
+  function smoothstep(value) {
+    const clamped = Math.min(1, Math.max(0, value));
+    return clamped * clamped * (3 - 2 * clamped);
+  }
+
+  function updateDampenerCycle(deltaTime) {
+    if (sessionState.level !== 2 || !Number.isFinite(deltaTime) || deltaTime <= 0) return 0;
+
+    const dampener = sessionState.dampener;
+    dampener.elapsed += deltaTime;
+    const cycleIndex = Math.floor(dampener.elapsed / DAMPENER_CONFIG.cycleDuration);
+    const cycleTime = dampener.elapsed - cycleIndex * DAMPENER_CONFIG.cycleDuration;
+    const warningStart = DAMPENER_CONFIG.cycleDuration - DAMPENER_CONFIG.warningDuration - DAMPENER_CONFIG.activeDuration - DAMPENER_CONFIG.recoveryDuration;
+    const activeStart = warningStart + DAMPENER_CONFIG.warningDuration;
+    const recoveryStart = activeStart + DAMPENER_CONFIG.activeDuration;
+    dampener.eventIndex = cycleIndex;
+    dampener.affectedNodes = DAMPENER_CONFIG.affectedNodePatterns[cycleIndex % DAMPENER_CONFIG.affectedNodePatterns.length];
+
+    if (cycleTime < warningStart) {
+      dampener.phase = "IDLE";
+      dampener.phaseRemaining = warningStart - cycleTime;
+      dampener.intensity = 0;
+    } else if (cycleTime < activeStart) {
+      dampener.phase = "WARNING";
+      dampener.phaseRemaining = activeStart - cycleTime;
+      dampener.intensity = 0;
+    } else if (cycleTime < recoveryStart) {
+      dampener.phase = "ACTIVE";
+      const activeElapsed = cycleTime - activeStart;
+      const activeRemaining = DAMPENER_CONFIG.activeDuration - activeElapsed;
+      const fadeIn = smoothstep(activeElapsed / DAMPENER_CONFIG.rampDuration);
+      const fadeOut = smoothstep(activeRemaining / DAMPENER_CONFIG.rampDuration);
+      dampener.phaseRemaining = activeRemaining;
+      dampener.intensity = fadeIn * fadeOut;
+    } else {
+      dampener.phase = "RECOVERY";
+      dampener.phaseRemaining = DAMPENER_CONFIG.cycleDuration - cycleTime;
+      dampener.intensity = 0;
+    }
+
+    return dampener.intensity;
+  }
+
+  function getDampenerTorques(activeRotors, intensity) {
+    if (sessionState.level !== 2 || intensity <= 0) return activeRotors.map(() => 0);
+    const affected = sessionState.dampener.affectedNodes;
+    return activeRotors.map((rotor, index) => affected.includes(index)
+      ? -Math.sign(rotor.rpm || 1) * DAMPENER_CONFIG.disturbanceTorque * intensity
+      : 0,
+    );
+  }
+
+  function evaluateCoupledDerivative(state, driveTorques, activeRotors, tideTorque = 0, dampenerTorques = []) {
     const rotorCount = activeRotors.length;
     const rpms = activeRotors.map((rotor, index) => clampRotorRpm(state[index], rotor));
     const torques = activeRotors.map((rotor, index) =>
       (Number.isFinite(driveTorques[index]) ? driveTorques[index] : 0) +
       (Number.isFinite(tideTorque) ? tideTorque : 0) - rotor.resistance * rpms[index],
     );
+    activeRotors.forEach((_, index) => {
+      torques[index] += Number.isFinite(dampenerTorques[index]) ? dampenerTorques[index] : 0;
+    });
     const linkTorques = [];
 
     for (let index = 0; index < rotorCount - 1; index += 1) {
@@ -401,7 +478,7 @@
   }
 
   // RK4 integrates every active rotor and adjacent shaft link as one coupled system.
-  function integrateCoupledStep(state, deltaTime, driveTorques, activeRotors, tideTorque = 0) {
+  function integrateCoupledStep(state, deltaTime, driveTorques, activeRotors, tideTorque = 0, dampenerTorques = []) {
     const rotorCount = activeRotors.length;
     const safeState = [
       ...activeRotors.map((rotor, index) => clampRotorRpm(state[index], rotor)),
@@ -409,11 +486,12 @@
     ];
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return safeState;
     const safeDriveTorques = activeRotors.map((_, index) => Number.isFinite(driveTorques[index]) ? driveTorques[index] : 0);
+    const safeDampenerTorques = activeRotors.map((_, index) => Number.isFinite(dampenerTorques[index]) ? dampenerTorques[index] : 0);
     const safeTideTorque = Number.isFinite(tideTorque) ? tideTorque : 0;
-    const k1 = evaluateCoupledDerivative(safeState, safeDriveTorques, activeRotors, safeTideTorque);
-    const k2 = evaluateCoupledDerivative(addScaledDerivative(safeState, k1, deltaTime / 2), safeDriveTorques, activeRotors, safeTideTorque);
-    const k3 = evaluateCoupledDerivative(addScaledDerivative(safeState, k2, deltaTime / 2), safeDriveTorques, activeRotors, safeTideTorque);
-    const k4 = evaluateCoupledDerivative(addScaledDerivative(safeState, k3, deltaTime), safeDriveTorques, activeRotors, safeTideTorque);
+    const k1 = evaluateCoupledDerivative(safeState, safeDriveTorques, activeRotors, safeTideTorque, safeDampenerTorques);
+    const k2 = evaluateCoupledDerivative(addScaledDerivative(safeState, k1, deltaTime / 2), safeDriveTorques, activeRotors, safeTideTorque, safeDampenerTorques);
+    const k3 = evaluateCoupledDerivative(addScaledDerivative(safeState, k2, deltaTime / 2), safeDriveTorques, activeRotors, safeTideTorque, safeDampenerTorques);
+    const k4 = evaluateCoupledDerivative(addScaledDerivative(safeState, k3, deltaTime), safeDriveTorques, activeRotors, safeTideTorque, safeDampenerTorques);
     const result = safeState.map((value, index) => value + (deltaTime / 6) * (k1[index] + 2 * k2[index] + 2 * k3[index] + k4[index]));
     return [
       ...activeRotors.map((rotor, index) => clampRotorRpm(result[index], rotor)),
@@ -469,7 +547,9 @@
       ];
       const driveTorques = activeRotors.map((rotor) => rotor.driveTorque * (rotor.appliedPitchHz / PITCH_SETTINGS.defaultHz));
       const tideTorque = updateTideCurrent(stepTime);
-      const next = integrateCoupledStep(state, stepTime, driveTorques, activeRotors, tideTorque);
+      const dampenerIntensity = updateDampenerCycle(stepTime);
+      const dampenerTorques = getDampenerTorques(activeRotors, dampenerIntensity);
+      const next = integrateCoupledStep(state, stepTime, driveTorques, activeRotors, tideTorque, dampenerTorques);
       activeRotors.forEach((rotor, index) => { rotor.rpm = clampRotorRpm(next[index], rotor); });
       activeLinks.forEach((link, index) => { link.relativeTwist = next[activeRotors.length + index]; });
       criticalFailureRotorIndex = activeRotors.findIndex((rotor) => rotor.rpm >= levelConfig.criticalFailureRpm);
@@ -741,6 +821,26 @@
     context.lineWidth = Math.max(2, radius * (redline ? 0.055 : 0.04));
     context.shadowColor = context.strokeStyle;
     context.shadowBlur = radius * (redline ? 0.2 : 0.12);
+    context.stroke();
+    context.restore();
+  }
+
+  function drawDampenerHighlight(node, radius, index) {
+    if (sessionState.level !== 2) return;
+    const dampener = sessionState.dampener;
+    if (!dampener.affectedNodes.includes(index) || dampener.phase === "IDLE") return;
+
+    const warning = dampener.phase === "WARNING";
+    const active = dampener.phase === "ACTIVE";
+    context.save();
+    context.globalAlpha = active ? 0.55 + dampener.intensity * 0.35 : warning ? 0.78 : 0.4;
+    context.beginPath();
+    context.arc(node.x, node.y, radius * (active ? 1.22 : 1.18), 0, Math.PI * 2);
+    context.strokeStyle = warning ? "#efc36f" : active ? "#ec786c" : "#a9c6d5";
+    context.lineWidth = Math.max(2, radius * (active ? 0.06 : 0.045));
+    context.setLineDash(warning || !active ? [Math.max(3, radius * 0.1), Math.max(2, radius * 0.055)] : []);
+    context.shadowColor = context.strokeStyle;
+    context.shadowBlur = radius * (active ? 0.2 : 0.12);
     context.stroke();
     context.restore();
   }
@@ -1116,6 +1216,7 @@
     layout.nodes.forEach((node, index) => {
       drawSelectionHighlight(node, layout.radius, index);
       drawWarningHighlight(node, layout.radius, index);
+      drawDampenerHighlight(node, layout.radius, index);
       drawTachometer(node, layout.radius, index);
       drawFlywheel(node, layout.radius, flywheelAngles[index]);
       drawRpmReadout(node, layout.radius);
@@ -1163,7 +1264,7 @@
     if (panelWidth < 1) return;
     const isActiveRun = gameState === STATES.PLAYING || gameState === STATES.PAUSED || gameState === STATES.VICTORY || gameState === STATES.DEFEAT;
     const run = sessionState.levelTwo;
-    const panelHeight = isActiveRun ? (width < 420 ? 90 : 78) : (width < 420 ? 42 : 38);
+    const panelHeight = isActiveRun ? (width < 420 ? 108 : 98) : (width < 420 ? 42 : 38);
     const panelX = (width - panelWidth) / 2;
     const panelY = Math.max(42, height * 0.085);
     drawRoundedBox(panelX, panelY, panelWidth, panelHeight, 7, "rgba(11, 12, 16, 0.84)", "rgba(191, 158, 107, 0.72)");
@@ -1174,7 +1275,7 @@
     context.font = `700 ${width < 360 ? 7 : width < 560 ? 8 : 9}px Consolas, monospace`;
     if (!isActiveRun) {
       context.fillStyle = "#e6cea5";
-      context.fillText("LEVEL 2  /  THREE COUPLED NODES  /  EBB-FLOOD TIDES", width / 2, panelY + 12);
+      context.fillText("LEVEL 2  /  THREE NODES  /  EBB-FLOOD TIDES / DAMPENERS", width / 2, panelY + 12);
       context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
       context.fillStyle = "rgba(238, 227, 208, 0.9)";
       context.fillText("SELECT A NODE WITH 1, 2 OR 3  /  TUNE WITH ARROWS", width / 2, panelY + panelHeight - 11);
@@ -1198,13 +1299,26 @@
     const strength = Math.round(Math.min(100, Math.abs(tide.torque) / TIDE_CONFIG.torque * 100));
     const reversalTime = Math.max(0, getTidePhaseDuration(tide.direction) - tide.phaseElapsed);
     const percent = Math.floor((run.objectiveProgress / LEVEL_TWO_CONFIG.objectiveSeconds) * 100);
+    const dampener = sessionState.dampener;
+    const affectedLabel = dampener.affectedNodes.map((index) => String(index + 1).padStart(2, "0")).join(",");
+    const dampenerLabel = dampener.phase === "IDLE" ? `NEXT DAMPENER / NODES ${affectedLabel}`
+      : `DAMPENER ${dampener.phase} / NODES ${affectedLabel}`;
     context.fillStyle = tide.direction === "EBB" ? "#b9c9d6" : "#edc17c";
     context.fillText(`LEVEL 2  /  ${directionLabel}`, width / 2, panelY + (width < 420 ? 10 : 9));
     context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
     context.fillStyle = "rgba(238, 227, 208, 0.9)";
     context.fillText(`CURRENT ${strength}%  /  REVERSAL IN ${reversalTime.toFixed(1)}s`, width / 2, panelY + (width < 420 ? 30 : 27));
+    context.fillStyle = dampener.phase === "WARNING" ? "#efc36f"
+      : dampener.phase === "ACTIVE" ? "#ec9184"
+        : dampener.phase === "RECOVERY" ? "#a9c6d5" : "rgba(215, 205, 185, 0.78)";
+    const dampenerY = panelY + (width < 420 ? 50 : 47);
+    const dampenerCountdown = dampener.phase === "IDLE" ? "WARNING IN"
+      : dampener.phase === "WARNING" ? "ACTIVE IN"
+        : dampener.phase === "ACTIVE" ? "ENDS IN" : "CYCLE IN";
+    const dampenerSuffix = `${dampenerCountdown} ${dampener.phaseRemaining.toFixed(1)}s`;
+    context.fillText(`${dampenerLabel} / ${dampenerSuffix}`, width / 2, dampenerY);
     context.fillStyle = "#c6dcaa";
-    context.fillText(`SAFE HOLD ${run.objectiveProgress.toFixed(1)}/${LEVEL_TWO_CONFIG.objectiveSeconds}s  /  ${percent}%`, width / 2, panelY + (width < 420 ? 51 : 47));
+    context.fillText(`SAFE HOLD ${run.objectiveProgress.toFixed(1)}/${LEVEL_TWO_CONFIG.objectiveSeconds}s  /  ${percent}%`, width / 2, panelY + (width < 420 ? 70 : 67));
     context.fillStyle = "rgba(238, 227, 208, 0.9)";
     context.fillText(`TIME ${run.timeRemaining.toFixed(1)}s  /  SCORE ${Math.floor(run.score)}`, width / 2, panelY + panelHeight - 11);
     context.restore();
