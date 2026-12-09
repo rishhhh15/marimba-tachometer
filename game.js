@@ -58,7 +58,7 @@
     rightWheelRate: 0.34,
     ambientCycle: 0.22,
   });
-  const ROTOR_LIMITS = Object.freeze({ minimumRpm: 120, redlineRpm: 1800, warningRpm: 1500 });
+  const ROTOR_LIMITS = Object.freeze({ minimumRpm: 120, redlineRpm: 1800 });
   const PITCH_SETTINGS = Object.freeze({
     minimumHz: 220,
     maximumHz: 880,
@@ -69,8 +69,8 @@
     feedbackDuration: 0.8,
   });
   const ROTOR_CONFIG = Object.freeze([
-    Object.freeze({ initialRpm: 540, driveTorque: 65, resistance: 0.07, inertia: 2.2 }),
-    Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9 }),
+    Object.freeze({ initialRpm: 540, driveTorque: 65, resistance: 0.07, inertia: 2.2, safeRpm: 1200, warningRpm: 1500, redlineRpm: 1800 }),
+    Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9, safeRpm: 1150, warningRpm: 1450, redlineRpm: 1800 }),
   ]);
   const COUPLING_CONFIG = Object.freeze({ stiffness: 0.01, damping: 0.12, maximumStep: 1 / 120 });
   const rotors = ROTOR_CONFIG.map((config) => ({
@@ -81,6 +81,10 @@
     visualPitchHz: PITCH_SETTINGS.defaultHz,
     pitchFeedbackDirection: 0,
     pitchFeedbackRemaining: 0,
+    warningState: "SAFE",
+    dangerPercent: 0,
+    warningPulseTime: 0,
+    warningPulse: 0,
   }));
   let selectedRotorIndex = 0;
   const couplingState = { relativeTwist: 0, torque: 0, speedDifference: 0 };
@@ -117,6 +121,10 @@
       rotor.visualPitchHz = PITCH_SETTINGS.defaultHz;
       rotor.pitchFeedbackDirection = 0;
       rotor.pitchFeedbackRemaining = 0;
+      rotor.warningState = "SAFE";
+      rotor.dangerPercent = 0;
+      rotor.warningPulseTime = 0;
+      rotor.warningPulse = 0;
     });
     selectedRotorIndex = 0;
     couplingState.relativeTwist = 0;
@@ -226,6 +234,21 @@
     return Math.min(ROTOR_LIMITS.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rpm));
   }
 
+  function clampRotorRpm(rpm, rotor) {
+    if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
+    return Math.min(rotor.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rpm));
+  }
+
+  function getRotorDanger(rpm, rotor) {
+    const safeRpm = Math.min(rotor.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rotor.safeRpm));
+    const warningRpm = Math.min(rotor.redlineRpm, Math.max(safeRpm, rotor.warningRpm));
+    const dangerPercent = Math.round(Math.min(100, Math.max(0,
+      ((clampRotorRpm(rpm, rotor) - safeRpm) / Math.max(1, rotor.redlineRpm - safeRpm)) * 100,
+    )));
+    const state = rpm >= rotor.redlineRpm ? "REDLINE" : rpm >= warningRpm ? "WARNING" : "SAFE";
+    return { state, dangerPercent, safeRpm, warningRpm, redlineRpm: rotor.redlineRpm };
+  }
+
   // Positive torque accelerates the left rotor and applies the same negative torque to the right.
   function calculateCouplingTorque(leftRpm, rightRpm, relativeTwist) {
     if (![leftRpm, rightRpm, relativeTwist].every(Number.isFinite)) return 0;
@@ -263,9 +286,28 @@
     return [clampRpm(result[0]), clampRpm(result[1]), Number.isFinite(result[2]) ? result[2] : 0];
   }
 
-  function getRpmGaugeProgress(rpm) {
-    const range = ROTOR_LIMITS.redlineRpm - ROTOR_LIMITS.minimumRpm;
-    return Math.min(1, Math.max(0, (clampRpm(rpm) - ROTOR_LIMITS.minimumRpm) / range));
+  function getRpmGaugeProgress(rpm, rotor) {
+    const range = rotor.redlineRpm - ROTOR_LIMITS.minimumRpm;
+    return Math.min(1, Math.max(0, (clampRotorRpm(rpm, rotor) - ROTOR_LIMITS.minimumRpm) / range));
+  }
+
+  function updateRotorWarnings(deltaTime) {
+    if (gameState !== STATES.PLAYING || deltaTime <= 0) return;
+
+    rotors.forEach((rotor) => {
+      const danger = getRotorDanger(rotor.rpm, rotor);
+      rotor.warningState = danger.state;
+      rotor.dangerPercent = danger.dangerPercent;
+      if (danger.state === "SAFE") {
+        rotor.warningPulseTime = 0;
+        rotor.warningPulse = 0;
+        return;
+      }
+
+      rotor.warningPulseTime = (rotor.warningPulseTime + deltaTime) % (Math.PI * 2);
+      const pulseStrength = danger.state === "REDLINE" ? 0.12 : 0.06;
+      rotor.warningPulse = 0.78 + Math.sin(rotor.warningPulseTime * 1.8) * pulseStrength;
+    });
   }
 
   function updateRotorPhysics(deltaTime) {
@@ -286,13 +328,14 @@
       const driveTorqueLeft = rotors[0].driveTorque * (rotors[0].appliedPitchHz / PITCH_SETTINGS.defaultHz);
       const driveTorqueRight = rotors[1].driveTorque * (rotors[1].appliedPitchHz / PITCH_SETTINGS.defaultHz);
       const next = integrateCoupledStep(state, stepTime, driveTorqueLeft, driveTorqueRight);
-      rotors[0].rpm = clampRpm(next[0]);
-      rotors[1].rpm = clampRpm(next[1]);
+      rotors[0].rpm = clampRotorRpm(next[0], rotors[0]);
+      rotors[1].rpm = clampRotorRpm(next[1], rotors[1]);
       couplingState.relativeTwist = Number.isFinite(next[2]) ? next[2] : 0;
     }
 
     couplingState.speedDifference = rotors[1].rpm - rotors[0].rpm;
     couplingState.torque = calculateCouplingTorque(rotors[0].rpm, rotors[1].rpm, couplingState.relativeTwist);
+    updateRotorWarnings(deltaTime);
   }
 
   function adjustRotorPitch(rotorIndex, direction) {
@@ -478,6 +521,23 @@
       context.shadowColor = "rgba(215, 174, 104, 0.52)";
       context.shadowBlur = Math.max(4, radius * 0.16);
     }
+    context.stroke();
+    context.restore();
+  }
+
+  function drawWarningHighlight(node, radius, index) {
+    const rotor = rotors[index];
+    if (rotor.warningState === "SAFE") return;
+
+    const redline = rotor.warningState === "REDLINE";
+    context.save();
+    context.globalAlpha = 0.2 + rotor.warningPulse * (redline ? 0.36 : 0.24);
+    context.beginPath();
+    context.arc(node.x, node.y, radius * (redline ? 1.15 : 1.12), 0, Math.PI * 2);
+    context.strokeStyle = redline ? "#ec7568" : "#e3ad5e";
+    context.lineWidth = Math.max(2, radius * (redline ? 0.055 : 0.04));
+    context.shadowColor = context.strokeStyle;
+    context.shadowBlur = radius * (redline ? 0.2 : 0.12);
     context.stroke();
     context.restore();
   }
@@ -677,14 +737,17 @@
   }
 
   function drawTachometer(node, radius, index) {
+    const rotor = rotors[index];
     const gaugeRadius = radius * 0.78;
     const centerX = node.x;
     const centerY = node.y - radius * 1.56;
     const startAngle = Math.PI;
     const endAngle = Math.PI * 2;
-    const rpmRange = ROTOR_LIMITS.redlineRpm - ROTOR_LIMITS.minimumRpm;
-    const redlineProgress = (ROTOR_LIMITS.warningRpm - ROTOR_LIMITS.minimumRpm) / rpmRange;
-    const redlineStart = startAngle + (endAngle - startAngle) * redlineProgress;
+    const rpmRange = rotor.redlineRpm - ROTOR_LIMITS.minimumRpm;
+    const warningProgress = (rotor.warningRpm - ROTOR_LIMITS.minimumRpm) / rpmRange;
+    const warningStart = startAngle + (endAngle - startAngle) * warningProgress;
+    const safeProgress = (rotor.safeRpm - ROTOR_LIMITS.minimumRpm) / rpmRange;
+    const safeStart = startAngle + (endAngle - startAngle) * safeProgress;
 
     context.save();
     context.lineCap = "round";
@@ -694,14 +757,30 @@
     context.lineWidth = Math.max(4, radius * 0.14);
     context.stroke();
     context.beginPath();
-    context.arc(centerX, centerY, gaugeRadius, startAngle, redlineStart);
-    context.strokeStyle = "rgba(197, 163, 108, 0.85)";
+    context.arc(centerX, centerY, gaugeRadius, startAngle, safeStart);
+    context.strokeStyle = "rgba(127, 157, 137, 0.9)";
     context.lineWidth = Math.max(2, radius * 0.06);
     context.stroke();
     context.beginPath();
-    context.arc(centerX, centerY, gaugeRadius, redlineStart, endAngle);
-    context.strokeStyle = "rgba(172, 92, 76, 0.95)";
+    context.arc(centerX, centerY, gaugeRadius, safeStart, warningStart);
+    context.strokeStyle = "rgba(197, 163, 108, 0.88)";
+    context.lineWidth = Math.max(2, radius * 0.06);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, gaugeRadius, warningStart, endAngle);
+    context.strokeStyle = "rgba(190, 128, 72, 0.9)";
     context.lineWidth = Math.max(3, radius * 0.09);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, gaugeRadius, endAngle - 0.035, endAngle);
+    context.strokeStyle = "#e56d62";
+    context.lineWidth = Math.max(3, radius * 0.1);
+    context.stroke();
+    context.beginPath();
+    context.moveTo(centerX + Math.cos(endAngle) * (gaugeRadius - radius * 0.1), centerY + Math.sin(endAngle) * (gaugeRadius - radius * 0.1));
+    context.lineTo(centerX + Math.cos(endAngle) * (gaugeRadius + radius * 0.16), centerY + Math.sin(endAngle) * (gaugeRadius + radius * 0.16));
+    context.strokeStyle = "#e56d62";
+    context.lineWidth = Math.max(2, radius * 0.035);
     context.stroke();
 
     for (let tick = 0; tick <= 10; tick += 1) {
@@ -712,29 +791,32 @@
       context.beginPath();
       context.moveTo(centerX + Math.cos(angle) * inner, centerY + Math.sin(angle) * inner);
       context.lineTo(centerX + Math.cos(angle) * outer, centerY + Math.sin(angle) * outer);
-      context.strokeStyle = progress >= 0.8 ? "#d99886" : "rgba(234, 222, 202, 0.82)";
+      context.strokeStyle = progress >= 1 ? "#e56d62" : progress >= warningProgress ? "#e3ad5e" : "rgba(234, 222, 202, 0.82)";
       context.lineWidth = tick % 2 === 0 ? Math.max(1.2, radius * 0.018) : Math.max(0.8, radius * 0.012);
       context.stroke();
     }
 
-    const rpmProgress = getRpmGaugeProgress(node.rpm);
+    const rpmProgress = getRpmGaugeProgress(node.rpm, rotor);
     const needleAngle = startAngle + (endAngle - startAngle) * rpmProgress;
     context.beginPath();
     context.moveTo(centerX, centerY);
     context.lineTo(centerX + Math.cos(needleAngle) * gaugeRadius * 0.77, centerY + Math.sin(needleAngle) * gaugeRadius * 0.77);
-    context.strokeStyle = "#ead5ad";
+    context.strokeStyle = rotor.warningState === "REDLINE" ? "#ff8072" : rotor.warningState === "WARNING" ? "#f2bd69" : "#ead5ad";
     context.lineWidth = Math.max(1.3, radius * 0.025);
     context.stroke();
     context.beginPath();
     context.arc(centerX, centerY, Math.max(2, radius * 0.055), 0, Math.PI * 2);
-    context.fillStyle = "#c7a86f";
+    context.fillStyle = rotor.warningState === "REDLINE" ? "#ec7568" : rotor.warningState === "WARNING" ? "#e3ad5e" : "#c7a86f";
     context.fill();
 
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.font = `600 ${Math.max(6, radius * 0.105)}px Consolas, monospace`;
     context.fillStyle = "rgba(235, 224, 206, 0.84)";
-    context.fillText(`TACHOMETER ${node.index}`, centerX, centerY + gaugeRadius * 0.43);
+    context.fillText(`TACHOMETER ${node.index}`, centerX, centerY + gaugeRadius * 0.24);
+    context.font = `700 ${Math.max(5, radius * 0.078)}px Consolas, monospace`;
+    context.fillStyle = rotor.warningState === "REDLINE" ? "#ff9184" : rotor.warningState === "WARNING" ? "#f2c274" : "#a9c2ae";
+    context.fillText(`${rotor.warningState}  ${rotor.dangerPercent}% DANGER`, centerX, centerY + gaugeRadius * 0.58);
     context.font = `600 ${Math.max(5, radius * 0.073)}px Consolas, monospace`;
     context.fillStyle = "#d99a86";
     context.fillText("REDLINE", centerX + Math.cos(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15, centerY + Math.sin(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15);
@@ -826,6 +908,7 @@
     drawShaft(layout);
     layout.nodes.forEach((node, index) => {
       drawSelectionHighlight(node, layout.radius, index);
+      drawWarningHighlight(node, layout.radius, index);
       drawTachometer(node, layout.radius, index);
       drawFlywheel(node, layout.radius, flywheelAngles[index]);
       drawRpmReadout(node, layout.radius);
