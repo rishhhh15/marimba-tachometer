@@ -228,6 +228,123 @@ h1 span {
     radial-gradient(ellipse at center, transparent 28%, rgb(4 5 9 / 55%) 100%);
 }
 
+.state-panel-layer {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: clamp(0.75rem, 3vw, 2rem);
+  pointer-events: none;
+}
+
+.state-panel {
+  width: min(100%, 510px);
+  max-height: calc(100% - 1rem);
+  overflow: auto;
+  padding: clamp(1.15rem, 4vw, 2.25rem);
+  border: 1px solid rgb(215 192 151 / 30%);
+  border-radius: 0.55rem;
+  background: linear-gradient(145deg, rgb(18 18 24 / 94%), rgb(10 11 16 / 91%));
+  box-shadow: 0 24px 70px rgb(0 0 0 / 58%), inset 0 1px rgb(255 255 255 / 3%);
+  pointer-events: auto;
+  scrollbar-color: #70604d #111218;
+}
+
+.state-panel[hidden] {
+  display: none;
+}
+
+.panel-eyebrow {
+  margin: 0 0 0.8rem;
+  color: var(--brass);
+  font: 0.62rem var(--mono);
+  letter-spacing: 0.14em;
+}
+
+.state-panel h2 {
+  margin: 0;
+  color: #f0ece4;
+  font: 500 clamp(1.65rem, 4vw, 2.5rem)/1.05 var(--serif);
+  letter-spacing: -0.025em;
+}
+
+.state-panel > p:not(.panel-eyebrow) {
+  margin: 0.95rem 0 0;
+  color: #b0aaa2;
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
+.panel-actions {
+  margin-top: 1.4rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.panel-button {
+  min-height: 42px;
+  padding: 0.65rem 1rem;
+  border: 1px solid rgb(215 192 151 / 32%);
+  border-radius: 0.3rem;
+  color: #ddd5c8;
+  background: rgb(255 255 255 / 3%);
+  font: 600 0.65rem var(--mono);
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.panel-button:hover {
+  border-color: rgb(227 196 142 / 75%);
+  color: #fff4de;
+  background: rgb(197 163 108 / 10%);
+}
+
+.panel-button-primary {
+  border-color: #c5a36c;
+  color: #17120c;
+  background: #c5a36c;
+}
+
+.panel-button-primary:hover {
+  border-color: #e3c48e;
+  color: #111016;
+  background: #e3c48e;
+}
+
+.control-list {
+  margin: 1rem 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.control-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.58rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.control-list dt {
+  color: #c7c0b4;
+}
+
+.control-list dd {
+  margin: 0;
+  color: var(--brass-bright);
+  font-family: var(--mono);
+  text-align: right;
+}
+
+.state-panel > p.planned-note {
+  color: #89837c;
+  font-size: 0.75rem;
+}
+
 .scene-label,
 .scene-caption {
   position: absolute;
@@ -340,6 +457,11 @@ h1 span {
     aspect-ratio: 1 / 1.05;
     min-height: 360px;
     max-height: 520px;
+  }
+
+  .control-list > div {
+    gap: 0.5rem;
+    font-size: 0.68rem;
   }
 }
 

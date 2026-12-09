@@ -21,9 +21,9 @@
             <span class="brand-subtitle">MECHANICAL RHYTHM / G0750</span>
           </span>
         </a>
-        <div class="phase-indicator" aria-label="Development phase 1: foundation">
+        <div class="phase-indicator" aria-label="Development phase 2: game state management">
           <span class="phase-light" aria-hidden="true"></span>
-          <span>PHASE 01 <span class="phase-divider">/</span> FOUNDATION</span>
+          <span>PHASE 02 <span class="phase-divider">/</span> STATE FLOW</span>
         </div>
       </header>
 
@@ -46,12 +46,79 @@
         </canvas>
         <div class="scene-vignette" aria-hidden="true"></div>
         <div class="scene-label" aria-hidden="true">
-          <span class="scene-index">ENVIRONMENT STUDY <span>001</span></span>
-          <span class="scene-state"><span class="scene-state-dot"></span> SIMULATION INACTIVE</span>
+          <span class="scene-index">G0750 <span id="scene-index-state">/ MENU</span></span>
+          <span class="scene-state"><span class="scene-state-dot"></span> <span id="scene-state-label">MENU READY</span></span>
         </div>
         <div class="scene-caption" aria-hidden="true">
-          <span>THE CONCERT HALL</span>
-          <span>NO MECHANISMS ENGAGED</span>
+          <span id="scene-caption-title">THE CONCERT HALL</span>
+          <span id="scene-caption-detail">NO SESSION ACTIVE</span>
+        </div>
+
+        <div class="state-panel-layer">
+          <section class="state-panel" data-game-state="MENU" aria-labelledby="menu-panel-title">
+            <p class="panel-eyebrow">CHAMBER CONTROL / 01</p>
+            <h2 id="menu-panel-title">The chamber is waiting.</h2>
+            <p>Adjust planned mallet pitches to govern coupled flywheel and shaft speeds. Keep every node below its redline.</p>
+            <div class="panel-actions">
+              <button class="panel-button panel-button-primary" id="start-game-button" type="button" data-autofocus>START GAME</button>
+              <button class="panel-button" id="open-instructions-button" type="button">INSTRUCTIONS</button>
+            </div>
+          </section>
+
+          <section class="state-panel state-panel-instructions" data-game-state="INSTRUCTIONS" aria-labelledby="instructions-panel-title" hidden>
+            <p class="panel-eyebrow">OPERATING BRIEF / PLANNED CONTROLS</p>
+            <h2 id="instructions-panel-title">Govern the machine.</h2>
+            <p>Change mallet pitch in response to tachometer feedback. Flywheels and their connected shaft speeds are intended to remain below their redline limits.</p>
+            <dl class="control-list">
+              <div><dt>Adjust selected pitch</dt><dd>Up / Down arrows</dd></div>
+              <div><dt>Select a node</dt><dd>Left / Right arrows</dd></div>
+              <div><dt>Pause or resume</dt><dd>Space / Escape / P</dd></div>
+              <div><dt>Restart after a run</dt><dd>R</dd></div>
+            </dl>
+            <p class="planned-note">Controls are planned and are not active in this phase. Level 1 introduces two nodes; Level 2 adds reversing tides and off-beat acoustic dampeners.</p>
+            <div class="panel-actions">
+              <button class="panel-button" id="instructions-menu-button" type="button" data-autofocus>RETURN TO MENU</button>
+            </div>
+          </section>
+
+          <section class="state-panel" data-game-state="PLAYING" aria-labelledby="playing-panel-title" hidden>
+            <p class="panel-eyebrow">PHASE 02 / STATE FLOW</p>
+            <h2 id="playing-panel-title">Session started.</h2>
+            <p>The chamber session is active. The flywheel, pitch, and level simulations are reserved for later phases.</p>
+            <div class="panel-actions">
+              <button class="panel-button panel-button-primary" id="pause-game-button" type="button" data-autofocus>PAUSE</button>
+            </div>
+          </section>
+
+          <section class="state-panel" data-game-state="PAUSED" aria-labelledby="paused-panel-title" hidden>
+            <p class="panel-eyebrow">SESSION HELD / INPUT CLEARED</p>
+            <h2 id="paused-panel-title">Paused.</h2>
+            <p>The session is frozen. Resume to continue without resetting its state.</p>
+            <div class="panel-actions">
+              <button class="panel-button panel-button-primary" id="resume-game-button" type="button" data-autofocus>RESUME</button>
+              <button class="panel-button" id="paused-menu-button" type="button">MAIN MENU</button>
+            </div>
+          </section>
+
+          <section class="state-panel" data-game-state="VICTORY" aria-labelledby="victory-panel-title" hidden>
+            <p class="panel-eyebrow">DEVELOPMENT TEST STATE</p>
+            <h2 id="victory-panel-title">Victory presentation.</h2>
+            <p>No victory objective is active yet. This screen is reserved for controlled development and test transitions.</p>
+            <div class="panel-actions">
+              <button class="panel-button panel-button-primary" id="victory-restart-button" type="button" data-autofocus>RESTART SESSION</button>
+              <button class="panel-button" id="victory-menu-button" type="button">MAIN MENU</button>
+            </div>
+          </section>
+
+          <section class="state-panel" data-game-state="DEFEAT" aria-labelledby="defeat-panel-title" hidden>
+            <p class="panel-eyebrow">DEVELOPMENT TEST STATE</p>
+            <h2 id="defeat-panel-title">Defeat presentation.</h2>
+            <p>No defeat trigger is active yet. Failure conditions will be added with the machine simulation.</p>
+            <div class="panel-actions">
+              <button class="panel-button panel-button-primary" id="defeat-restart-button" type="button" data-autofocus>RESTART SESSION</button>
+              <button class="panel-button" id="defeat-menu-button" type="button">MAIN MENU</button>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -61,7 +128,7 @@
 
       <footer class="site-footer">
         <span>G0750 <span class="footer-separator">/</span> MARIMBA TACHOMETER</span>
-        <span>FOUNDATION BUILD <span class="footer-separator">/</span> CANVAS ENGINE</span>
+        <span>STATE FLOW <span class="footer-separator">/</span> FOUNDATION BUILD</span>
       </footer>
     </main>
   </body>

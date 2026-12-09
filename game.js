@@ -5,6 +5,11 @@
   const canvas = document.getElementById("game-canvas");
   const stage = document.querySelector(".scene-frame");
   const status = document.getElementById("game-status");
+  const statePanels = Array.from(document.querySelectorAll(".state-panel"));
+  const sceneIndexState = document.getElementById("scene-index-state");
+  const sceneStateLabel = document.getElementById("scene-state-label");
+  const sceneCaptionTitle = document.getElementById("scene-caption-title");
+  const sceneCaptionDetail = document.getElementById("scene-caption-detail");
   const context = canvas?.getContext("2d");
 
   if (!canvas || !stage || !status || !context) {
@@ -15,7 +20,35 @@
   // Engine configuration and foundation-only scene state
   const MAX_DEVICE_PIXEL_RATIO = 2;
   const MAX_FRAME_DELTA = 0.05;
+  const STATES = Object.freeze({
+    MENU: "MENU",
+    INSTRUCTIONS: "INSTRUCTIONS",
+    PLAYING: "PLAYING",
+    PAUSED: "PAUSED",
+    VICTORY: "VICTORY",
+    DEFEAT: "DEFEAT",
+  });
+  const TRANSITIONS = Object.freeze({
+    MENU: new Set([STATES.INSTRUCTIONS, STATES.PLAYING]),
+    INSTRUCTIONS: new Set([STATES.MENU]),
+    PLAYING: new Set([STATES.PAUSED, STATES.MENU, STATES.VICTORY, STATES.DEFEAT]),
+    PAUSED: new Set([STATES.PLAYING, STATES.MENU]),
+    VICTORY: new Set([STATES.PLAYING, STATES.MENU]),
+    DEFEAT: new Set([STATES.PLAYING, STATES.MENU]),
+  });
+  const STATE_PRESENTATION = Object.freeze({
+    MENU: Object.freeze({ label: "MENU READY", caption: "THE CONCERT HALL", detail: "NO SESSION ACTIVE", wash: "rgba(65, 43, 25, 0.08)" }),
+    INSTRUCTIONS: Object.freeze({ label: "OPERATING BRIEF", caption: "GOVERNANCE PROTOCOL", detail: "PLANNED CONTROLS", wash: "rgba(24, 38, 55, 0.18)" }),
+    PLAYING: Object.freeze({ label: "SESSION ACTIVE", caption: "FOUNDATION SESSION", detail: "SIMULATION NOT ACTIVE", wash: "rgba(77, 54, 25, 0.16)" }),
+    PAUSED: Object.freeze({ label: "SESSION HELD", caption: "PAUSED SESSION", detail: "STATE PRESERVED", wash: "rgba(5, 12, 22, 0.52)" }),
+    VICTORY: Object.freeze({ label: "TEST PRESENTATION", caption: "VICTORY STATE", detail: "NO OBJECTIVE TRIGGER", wash: "rgba(19, 48, 36, 0.35)" }),
+    DEFEAT: Object.freeze({ label: "TEST PRESENTATION", caption: "DEFEAT STATE", detail: "NO FAILURE TRIGGER", wash: "rgba(54, 17, 23, 0.4)" }),
+  });
   const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let gameState = STATES.MENU;
+  let sessionState = createFreshSessionState();
+  const pressedKeys = new Set();
+  let pointerIsDown = false;
   let sceneWidth = 0;
   let sceneHeight = 0;
   let devicePixelRatio = 1;
@@ -23,6 +56,81 @@
   let previousTimestamp = null;
   let animationFrameId = null;
   let pageVisible = document.visibilityState !== "hidden";
+
+  function createFreshSessionState() {
+    // Reserved for later gameplay phases; Phase 02 has no simulation variables.
+    return Object.create(null);
+  }
+
+  function clearTransientInput() {
+    pressedKeys.clear();
+    pointerIsDown = false;
+  }
+
+  function resetSession() {
+    clearTransientInput();
+    sessionState = createFreshSessionState();
+  }
+
+  function updateStatePresentation() {
+    const presentation = STATE_PRESENTATION[gameState];
+    statePanels.forEach((panel) => {
+      panel.hidden = panel.dataset.gameState !== gameState;
+    });
+    sceneIndexState.textContent = `/ ${gameState}`;
+    sceneStateLabel.textContent = presentation.label;
+    sceneCaptionTitle.textContent = presentation.caption;
+    sceneCaptionDetail.textContent = presentation.detail;
+    canvas.setAttribute("aria-label", `${gameState.toLowerCase()} state. ${presentation.caption}.`);
+
+    const stateMessages = {
+      MENU: "Main menu. Start a session or review the planned controls.",
+      INSTRUCTIONS: "Instructions. The objective and planned controls are shown.",
+      PLAYING: "Session active. Gameplay systems are not implemented yet.",
+      PAUSED: "Session paused. State is preserved until resumed.",
+      VICTORY: "Development test victory presentation. No gameplay objective triggered this state.",
+      DEFEAT: "Development test defeat presentation. No gameplay failure triggered this state.",
+    };
+    status.textContent = stateMessages[gameState];
+  }
+
+  function transitionTo(nextState) {
+    if (!Object.values(STATES).includes(nextState) || !TRANSITIONS[gameState].has(nextState)) return false;
+
+    const previousState = gameState;
+    if (nextState === STATES.PLAYING && previousState !== STATES.PAUSED) resetSession();
+    else clearTransientInput();
+    if (nextState === STATES.MENU) resetSession();
+
+    gameState = nextState;
+    updateStatePresentation();
+    renderScene();
+
+    if (gameState === STATES.PLAYING) {
+      canvas.focus({ preventScroll: true });
+    } else {
+      const activePanel = statePanels.find((panel) => panel.dataset.gameState === gameState);
+      const focusTarget = activePanel?.querySelector("[data-autofocus]");
+      if (focusTarget) focusTarget.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function bindButton(id, action) {
+    const button = document.getElementById(id);
+    if (button) button.addEventListener("click", action);
+  }
+
+  bindButton("start-game-button", () => transitionTo(STATES.PLAYING));
+  bindButton("open-instructions-button", () => transitionTo(STATES.INSTRUCTIONS));
+  bindButton("instructions-menu-button", () => transitionTo(STATES.MENU));
+  bindButton("pause-game-button", () => transitionTo(STATES.PAUSED));
+  bindButton("resume-game-button", () => transitionTo(STATES.PLAYING));
+  bindButton("paused-menu-button", () => transitionTo(STATES.MENU));
+  bindButton("victory-restart-button", () => transitionTo(STATES.PLAYING));
+  bindButton("victory-menu-button", () => transitionTo(STATES.MENU));
+  bindButton("defeat-restart-button", () => transitionTo(STATES.PLAYING));
+  bindButton("defeat-menu-button", () => transitionTo(STATES.MENU));
 
   // Canvas sizing: CSS pixels for layout, capped DPR for sharp rendering.
   function resizeCanvas() {
@@ -187,9 +295,27 @@
     drawFloorPerspective(sceneWidth, sceneHeight);
     drawStageDais(sceneWidth, sceneHeight);
     drawAmbientLight(sceneWidth, sceneHeight);
+    drawStateTreatment(sceneWidth, sceneHeight);
   }
 
-  // Animation loop: ambient scene timing only; no gameplay simulation in Phase 01.
+  function drawStateTreatment(width, height) {
+    const presentation = STATE_PRESENTATION[gameState];
+    context.fillStyle = presentation.wash;
+    context.fillRect(0, 0, width, height);
+    context.save();
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.font = `600 ${width < 560 ? 9 : 11}px Consolas, monospace`;
+    context.fillStyle = gameState === STATES.DEFEAT ? "rgba(235, 179, 162, 0.55)" : "rgba(227, 196, 142, 0.55)";
+    context.fillText(`G0750  /  ${gameState}`, width / 2, Math.max(42, height * 0.13));
+    context.restore();
+  }
+
+  // Animation loop: ambient scene timing only; gameplay systems are not implemented yet.
+  function update(deltaTime) {
+    if (gameState !== STATES.PAUSED) ambientTime += deltaTime;
+  }
+
   function frame(timestamp) {
     animationFrameId = null;
     if (!pageVisible) return;
@@ -198,7 +324,7 @@
       ? 0
       : Math.min(Math.max((timestamp - previousTimestamp) / 1000, 0), MAX_FRAME_DELTA);
     previousTimestamp = timestamp;
-    ambientTime += delta;
+    update(delta);
     renderScene();
     requestNextFrame();
   }
@@ -224,13 +350,45 @@
 
   if (resizeObserver) resizeObserver.observe(stage);
   window.addEventListener("resize", resizeCanvas);
+  window.addEventListener("keydown", (event) => {
+    const key = event.key.toLowerCase();
+    if (gameState === STATES.PLAYING && !event.repeat) pressedKeys.add(event.code);
+    const isPauseKey = event.key === "Escape" || event.code === "Space" || key === "p";
+    const isRestartKey = key === "r";
+    const shouldHandle = (gameState === STATES.PLAYING || gameState === STATES.PAUSED) && isPauseKey ||
+      (gameState === STATES.INSTRUCTIONS && event.key === "Escape") ||
+      ((gameState === STATES.VICTORY || gameState === STATES.DEFEAT) && (isRestartKey || event.key === "Escape"));
+    if (!shouldHandle) return;
+
+    event.preventDefault();
+    if (event.repeat) return;
+
+    if (gameState === STATES.PLAYING && isPauseKey) transitionTo(STATES.PAUSED);
+    else if (gameState === STATES.PAUSED && isPauseKey) transitionTo(STATES.PLAYING);
+    else if (gameState === STATES.INSTRUCTIONS && event.key === "Escape") transitionTo(STATES.MENU);
+    else if ((gameState === STATES.VICTORY || gameState === STATES.DEFEAT) && isRestartKey) transitionTo(STATES.PLAYING);
+    else if ((gameState === STATES.VICTORY || gameState === STATES.DEFEAT) && event.key === "Escape") transitionTo(STATES.MENU);
+  });
+  window.addEventListener("keyup", (event) => pressedKeys.delete(event.code));
+  window.addEventListener("blur", clearTransientInput);
+  window.addEventListener("pointerup", () => { pointerIsDown = false; });
+  window.addEventListener("pointercancel", () => { pointerIsDown = false; });
+  stage.addEventListener("pointerdown", () => { pointerIsDown = true; });
+  stage.addEventListener("pointerup", () => { pointerIsDown = false; });
+  stage.addEventListener("pointercancel", () => { pointerIsDown = false; });
   document.addEventListener("visibilitychange", () => {
     pageVisible = document.visibilityState !== "hidden";
     previousTimestamp = null;
     if (pageVisible) requestNextFrame();
-    else stopAnimationLoop();
+    else {
+      clearTransientInput();
+      stopAnimationLoop();
+    }
   });
-  window.addEventListener("pagehide", stopAnimationLoop);
+  window.addEventListener("pagehide", () => {
+    clearTransientInput();
+    stopAnimationLoop();
+  });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
       pageVisible = document.visibilityState !== "hidden";
@@ -240,7 +398,7 @@
   });
 
   // Initial render and guarded loop start
+  updateStatePresentation();
   resizeCanvas();
-  status.textContent = "Phase 01 foundation scene ready. Gameplay systems are not active yet.";
   requestNextFrame();
 })();
