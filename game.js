@@ -14,6 +14,12 @@
   const instructionsNote = instructionsPanel?.querySelector(".planned-note");
   const playingPanelCopy = statePanels.find((panel) => panel.dataset.gameState === "PLAYING")
     ?.querySelector("p:nth-of-type(2)");
+  const victoryPanel = statePanels.find((panel) => panel.dataset.gameState === "VICTORY");
+  const victoryPanelTitle = victoryPanel?.querySelector("h2");
+  const victoryPanelCopy = victoryPanel?.querySelector("p:nth-of-type(2)");
+  const defeatPanel = statePanels.find((panel) => panel.dataset.gameState === "DEFEAT");
+  const defeatPanelTitle = defeatPanel?.querySelector("h2");
+  const defeatPanelCopy = defeatPanel?.querySelector("p:nth-of-type(2)");
   const sceneIndexState = document.getElementById("scene-index-state");
   const sceneStateLabel = document.getElementById("scene-state-label");
   const sceneCaptionTitle = document.getElementById("scene-caption-title");
@@ -79,6 +85,13 @@
     torque: 24,
     reversalResponse: 1.1,
   });
+  const LEVEL_ONE_CONFIG = Object.freeze({
+    countdownSeconds: 90,
+    objectiveSeconds: 30,
+    safeScorePerSecond: 12,
+    completionBonus: 500,
+    criticalFailureRpm: 1500,
+  });
   const rotors = ROTOR_CONFIG.map((config) => ({
     ...config,
     rpm: config.initialRpm,
@@ -112,6 +125,12 @@
     return {
       level: selectedLevel,
       tide: { direction: "EBB", phaseElapsed: 0, torque: 0 },
+      levelOne: {
+        timeRemaining: LEVEL_ONE_CONFIG.countdownSeconds,
+        objectiveProgress: 0,
+        score: 0,
+        result: null,
+      },
     };
   }
 
@@ -168,15 +187,19 @@
     if (playingPanelCopy) {
       playingPanelCopy.textContent = sessionState.level === 2
         ? "Level 2 current alternates between ebb and flood, applying smooth torque to both coupled flywheels. Adjust each mallet pitch to govern their speeds."
-        : "Level 1 has no active tide current. Adjust each mallet pitch to govern the two flywheels connected by a damped shaft.";
+        : `Level 1 objective: keep both flywheels in their safe RPM bands for ${LEVEL_ONE_CONFIG.objectiveSeconds} continuous seconds before the ${LEVEL_ONE_CONFIG.countdownSeconds}-second timer expires. Tide and dampeners are inactive.`;
     }
     statePanels.forEach((panel) => {
       panel.hidden = panel.dataset.gameState !== gameState;
     });
     sceneIndexState.textContent = `/ ${gameState}`;
-    sceneStateLabel.textContent = presentation.label;
-    sceneCaptionTitle.textContent = presentation.caption;
-    sceneCaptionDetail.textContent = presentation.detail;
+    const levelOneResult = sessionState.levelOne.result;
+    const hasLevelOneResult = sessionState.level === 1 && levelOneResult;
+    sceneStateLabel.textContent = hasLevelOneResult && gameState === STATES.VICTORY ? "RELAY COMPLETE"
+      : hasLevelOneResult && gameState === STATES.DEFEAT ? "RELAY FAILED" : presentation.label;
+    sceneCaptionTitle.textContent = hasLevelOneResult && gameState === STATES.VICTORY ? "LEVEL 1 VICTORY"
+      : hasLevelOneResult && gameState === STATES.DEFEAT ? "LEVEL 1 DEFEAT" : presentation.caption;
+    sceneCaptionDetail.textContent = hasLevelOneResult ? `FINAL SCORE ${Math.floor(levelOneResult.score)}` : presentation.detail;
     const levelDescription = gameState === STATES.MENU
       ? ` Level ${selectedLevel} selected.`
       : ` Level ${sessionState.level}${sessionState.level === 2 ? `, ${sessionState.tide.direction} current with ${Math.max(0, getTidePhaseDuration(sessionState.tide.direction) - sessionState.tide.phaseElapsed).toFixed(1)} seconds until reversal.` : ", tide current inactive."}`;
@@ -189,10 +212,25 @@
         ? "Level 2 active. Alternating ebb and flood currents are applying smooth torque to both rotors."
         : "Level 1 active. Tide current is inactive; the shaft transfers torque between both rotors.",
       PAUSED: "Session paused. State is preserved until resumed.",
-      VICTORY: "Development test victory presentation. No gameplay objective triggered this state.",
-      DEFEAT: "Development test defeat presentation. No gameplay failure triggered this state.",
+      VICTORY: hasLevelOneResult ? `Level 1 relay complete. ${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+        : "Development test victory presentation. No gameplay objective triggered this state.",
+      DEFEAT: hasLevelOneResult ? `Level 1 relay failed. ${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+        : "Development test defeat presentation. No gameplay failure triggered this state.",
     };
     status.textContent = stateMessages[gameState];
+
+    if (victoryPanelTitle && victoryPanelCopy) {
+      victoryPanelTitle.textContent = hasLevelOneResult ? "Relay stabilized." : "Victory presentation.";
+      victoryPanelCopy.textContent = hasLevelOneResult
+        ? `${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+        : "No victory objective is active yet. This screen is reserved for controlled development and test transitions.";
+    }
+    if (defeatPanelTitle && defeatPanelCopy) {
+      defeatPanelTitle.textContent = hasLevelOneResult ? "Relay lost." : "Defeat presentation.";
+      defeatPanelCopy.textContent = hasLevelOneResult
+        ? `${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+        : "No defeat trigger is active yet. Failure conditions will be added with the machine simulation.";
+    }
   }
 
   function transitionTo(nextState) {
@@ -360,6 +398,7 @@
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return;
     const stepCount = Math.max(1, Math.ceil(deltaTime / COUPLING_CONFIG.maximumStep));
     const stepTime = deltaTime / stepCount;
+    let criticalFailureRotorIndex = -1;
 
     for (let step = 0; step < stepCount; step += 1) {
       rotors.forEach((rotor) => {
@@ -378,11 +417,59 @@
       rotors[0].rpm = clampRotorRpm(next[0], rotors[0]);
       rotors[1].rpm = clampRotorRpm(next[1], rotors[1]);
       couplingState.relativeTwist = Number.isFinite(next[2]) ? next[2] : 0;
+      if (sessionState.level === 1) {
+        criticalFailureRotorIndex = rotors.findIndex((rotor) => rotor.rpm >= LEVEL_ONE_CONFIG.criticalFailureRpm);
+        if (criticalFailureRotorIndex >= 0) break;
+      }
     }
 
     couplingState.speedDifference = rotors[1].rpm - rotors[0].rpm;
     couplingState.torque = calculateCouplingTorque(rotors[0].rpm, rotors[1].rpm, couplingState.relativeTwist);
     updateRotorWarnings(deltaTime);
+    if (criticalFailureRotorIndex >= 0) {
+      finishLevelOne("DEFEAT", `Flywheel ${criticalFailureRotorIndex + 1} reached the critical limit of ${LEVEL_ONE_CONFIG.criticalFailureRpm} RPM.`);
+    }
+  }
+
+  function finishLevelOne(outcome, message) {
+    const run = sessionState.levelOne;
+    if (run.result) return;
+    run.result = { outcome, message, score: run.score };
+    transitionTo(outcome === "VICTORY" ? STATES.VICTORY : STATES.DEFEAT);
+  }
+
+  function updateLevelOne(deltaTime) {
+    if (sessionState.level !== 1 || gameState !== STATES.PLAYING || !Number.isFinite(deltaTime) || deltaTime <= 0) return;
+    const run = sessionState.levelOne;
+    if (run.result) return;
+
+    const failedRotorIndex = rotors.findIndex((rotor) => rotor.rpm >= LEVEL_ONE_CONFIG.criticalFailureRpm);
+    if (failedRotorIndex >= 0) {
+      finishLevelOne("DEFEAT", `Flywheel ${failedRotorIndex + 1} reached the critical limit of ${LEVEL_ONE_CONFIG.criticalFailureRpm} RPM.`);
+      return;
+    }
+
+    const activeTime = Math.min(deltaTime, run.timeRemaining);
+    run.timeRemaining = Math.max(0, run.timeRemaining - activeTime);
+    if (run.timeRemaining <= 1e-6) run.timeRemaining = 0;
+    const bothSafe = rotors.every((rotor) =>
+      Number.isFinite(rotor.rpm) && rotor.rpm >= ROTOR_LIMITS.minimumRpm && rotor.rpm <= rotor.safeRpm,
+    );
+
+    if (bothSafe) {
+      run.objectiveProgress = Math.min(LEVEL_ONE_CONFIG.objectiveSeconds, run.objectiveProgress + activeTime);
+      run.score += LEVEL_ONE_CONFIG.safeScorePerSecond * activeTime;
+    } else {
+      run.objectiveProgress = 0;
+    }
+
+    if (run.objectiveProgress >= LEVEL_ONE_CONFIG.objectiveSeconds - 1e-6) {
+      run.objectiveProgress = LEVEL_ONE_CONFIG.objectiveSeconds;
+      run.score = Math.round(run.score + LEVEL_ONE_CONFIG.completionBonus);
+      finishLevelOne("VICTORY", "Both flywheels stayed in their safe RPM bands long enough to stabilize the relay.");
+    } else if (run.timeRemaining <= 0) {
+      finishLevelOne("DEFEAT", "The countdown expired before the relay was stabilized.");
+    }
   }
 
   function adjustRotorPitch(rotorIndex, direction) {
@@ -992,7 +1079,7 @@
     context.textBaseline = "middle";
     context.font = `600 ${width < 560 ? 9 : 11}px Consolas, monospace`;
     context.fillStyle = gameState === STATES.DEFEAT ? "rgba(235, 179, 162, 0.55)" : "rgba(227, 196, 142, 0.55)";
-    context.fillText(`G0750  /  ${gameState}`, width / 2, Math.max(42, height * 0.13));
+    context.fillText(`G0750  /  ${gameState}`, width / 2, Math.max(22, height * 0.045));
     context.restore();
     drawTideHud(width, height);
   }
@@ -1001,9 +1088,10 @@
     const level = gameState === STATES.MENU ? selectedLevel : sessionState.level;
     const panelWidth = Math.max(0, Math.min(width - 20, 430));
     if (panelWidth < 1) return;
-    const panelHeight = width < 420 ? 42 : 38;
+    const isLevelOneRun = level === 1 && gameState !== STATES.MENU && gameState !== STATES.INSTRUCTIONS;
+    const panelHeight = isLevelOneRun ? (width < 420 ? 62 : 58) : width < 420 ? 42 : 38;
     const panelX = (width - panelWidth) / 2;
-    const panelY = Math.max(28, height * 0.19);
+    const panelY = Math.max(42, height * 0.085);
     drawRoundedBox(panelX, panelY, panelWidth, panelHeight, 7, "rgba(11, 12, 16, 0.82)", "rgba(191, 158, 107, 0.62)");
 
     context.save();
@@ -1012,10 +1100,27 @@
     context.fillStyle = "#e6cea5";
     context.font = `700 ${width < 360 ? 7 : width < 560 ? 8 : 9}px Consolas, monospace`;
     if (level !== 2) {
-      const label = gameState === STATES.MENU
-        ? `LEVEL 1 SELECTED  ·  PRESS 1 OR 2 TO CHOOSE`
-        : "LEVEL 1  ·  TIDE CURRENT INACTIVE";
-      context.fillText(label, width / 2, panelY + panelHeight / 2);
+      if (gameState === STATES.MENU) {
+        context.fillText("LEVEL 1 SELECTED  ·  PRESS 1 OR 2 TO CHOOSE", width / 2, panelY + panelHeight / 2);
+      } else if (isLevelOneRun && sessionState.levelOne.result) {
+        const result = sessionState.levelOne.result;
+        context.fillStyle = result.outcome === "VICTORY" ? "#c6dcaa" : "#e59a8e";
+        context.fillText(result.outcome === "VICTORY" ? "LEVEL 1 RELAY COMPLETE" : "LEVEL 1 RELAY FAILED", width / 2, panelY + 12);
+        context.fillStyle = "rgba(238, 227, 208, 0.9)";
+        context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
+        context.fillText(`FINAL SCORE  ${Math.floor(result.score)}`, width / 2, panelY + panelHeight - 12);
+      } else if (isLevelOneRun) {
+        const run = sessionState.levelOne;
+        const progressPercent = Math.floor((run.objectiveProgress / LEVEL_ONE_CONFIG.objectiveSeconds) * 100);
+        context.fillText("LEVEL 1  ·  HOLD BOTH FLYWHEELS IN SAFE RPM BANDS", width / 2, panelY + 11);
+        context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
+        context.fillStyle = "#c6dcaa";
+        context.fillText(`SAFE HOLD  ${run.objectiveProgress.toFixed(1)} / ${LEVEL_ONE_CONFIG.objectiveSeconds}s  ·  ${progressPercent}%`, width / 2, panelY + panelHeight / 2);
+        context.fillStyle = "rgba(238, 227, 208, 0.9)";
+        context.fillText(`TIME  ${run.timeRemaining.toFixed(1)}s  ·  SCORE  ${Math.floor(run.score)}`, width / 2, panelY + panelHeight - 11);
+      } else {
+        context.fillText("LEVEL 1  ·  NO TIDE CURRENT OR DAMPENERS", width / 2, panelY + panelHeight / 2);
+      }
       context.restore();
       return;
     }
@@ -1040,7 +1145,10 @@
   // Rotor physics advances only during a live session; presentation motion stays separate.
   function update(deltaTime) {
     if (deltaTime <= 0) return;
-    if (gameState === STATES.PLAYING) updateRotorPhysics(deltaTime);
+    if (gameState === STATES.PLAYING) {
+      updateRotorPhysics(deltaTime);
+      if (gameState === STATES.PLAYING) updateLevelOne(deltaTime);
+    }
 
     if (gameState !== STATES.PAUSED) ambientTime += deltaTime;
     if (gameState !== STATES.PAUSED && !prefersReducedMotion) {
