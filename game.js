@@ -8,9 +8,12 @@
   const statePanels = Array.from(document.querySelectorAll(".state-panel"));
   const menuPanelCopy = statePanels.find((panel) => panel.dataset.gameState === "MENU")
     ?.querySelector("p:nth-of-type(2)");
+  const levelOneSelectButton = document.getElementById("select-level-one-button");
+  const levelTwoSelectButton = document.getElementById("select-level-two-button");
   const instructionsPanel = statePanels.find((panel) => panel.dataset.gameState === "INSTRUCTIONS");
   const instructionObjective = instructionsPanel?.querySelector("p:nth-of-type(2)");
   const instructionControlKeys = instructionsPanel?.querySelectorAll(".control-list dd");
+  const nodeSelectionKeys = document.getElementById("node-selection-keys");
   const instructionsNote = instructionsPanel?.querySelector(".planned-note");
   const playingPanelCopy = statePanels.find((panel) => panel.dataset.gameState === "PLAYING")
     ?.querySelector("p:nth-of-type(2)");
@@ -24,6 +27,7 @@
   const sceneStateLabel = document.getElementById("scene-state-label");
   const sceneCaptionTitle = document.getElementById("scene-caption-title");
   const sceneCaptionDetail = document.getElementById("scene-caption-detail");
+  const pauseGameButton = document.getElementById("pause-game-button");
   const context = canvas?.getContext("2d");
   const audioToggleButton = document.getElementById("audio-toggle-button");
 
@@ -159,6 +163,7 @@
   let previousTimestamp = null;
   let animationFrameId = null;
   let pageVisible = document.visibilityState !== "hidden";
+  let lastAnnouncedObjectiveStep = 0;
 
   // Web Audio is created lazily from a user gesture; persistent oscillators are
   // reused for ambience while short event cues are bounded and self-cleaning.
@@ -450,6 +455,7 @@
   function resetSession() {
     clearTransientInput();
     audioManager.resetEffects();
+    lastAnnouncedObjectiveStep = 0;
     sessionState = createFreshSessionState();
     rotors.forEach((rotor) => {
       rotor.rpm = rotor.initialRpm;
@@ -472,24 +478,61 @@
     if (sessionState.level === 2) flywheelAngles[2] = Math.PI / 4;
   }
 
+  function refreshCanvasAccessibleLabel() {
+    const level = gameState === STATES.MENU || gameState === STATES.INSTRUCTIONS ? selectedLevel : sessionState.level;
+    const config = level === 2 ? LEVEL_TWO_CONFIG : LEVEL_ONE_CONFIG;
+    const run = level === 2 ? sessionState.levelTwo : sessionState.levelOne;
+    const nodeSummary = getActiveRotors().map((rotor, index) =>
+      `flywheel ${index + 1}: ${Math.round(rotor.rpm)} RPM, pitch ${Math.round(rotor.pitchHz)} hertz, ${rotor.warningState.toLowerCase()}${index === selectedRotorIndex ? ", selected" : ""}`,
+    ).join(". ");
+    const levelInfo = level === 2
+      ? `Safe band ${LEVEL_TWO_CONFIG.minimumSafeRpm} to ${LEVEL_TWO_ROTOR_CONFIG.safeRpm} RPM. ${sessionState.tide.direction} current, reversing in ${Math.max(0, getTidePhaseDuration(sessionState.tide.direction) - sessionState.tide.phaseElapsed).toFixed(1)} seconds. Dampener ${sessionState.dampener.phase.toLowerCase()}, phase changes in ${sessionState.dampener.phaseRemaining.toFixed(1)} seconds. ${sessionState.dampener.phase === "IDLE" ? "" : `Affected flywheels ${sessionState.dampener.affectedNodes.map((index) => index + 1).join(", ")}.`}`
+      : "Safe range: left flywheel 120 to 1200 RPM, right 120 to 1150 RPM. Tide and dampener hazards are inactive.";
+    const resultText = run.result ? `Result: ${run.result.outcome.toLowerCase()}. ${run.result.message} Final score ${Math.floor(run.result.score)}.` : "";
+    const stateText = gameState === STATES.MENU
+      ? `Menu. Level ${selectedLevel} selected. Choose a level, start, or open instructions.`
+      : gameState === STATES.INSTRUCTIONS
+        ? `Instructions for Level ${selectedLevel}. Use number keys to select flywheels and the Up and Down arrows to tune pitch.`
+        : `${gameState.toLowerCase()} Level ${level}. Objective ${run.objectiveProgress.toFixed(1)} of ${config.objectiveSeconds} seconds. Time remaining ${run.timeRemaining.toFixed(1)} seconds. Score ${Math.floor(run.score)}.`;
+    canvas.setAttribute("aria-label", `${stateText} ${levelInfo} ${nodeSummary} ${resultText}`.trim());
+  }
+
+  function announceStatus(message) {
+    status.textContent = message;
+    refreshCanvasAccessibleLabel();
+  }
+
   function updateStatePresentation() {
     const presentation = STATE_PRESENTATION[gameState];
     if (menuPanelCopy) {
       menuPanelCopy.textContent = selectedLevel === 2
-        ? "Level 2 selected: govern three coupled flywheels through alternating tides and off-beat acoustic dampener events. Press 1 or 2 to choose a level."
-        : "Level 1 selected: govern two coupled flywheels and keep both in their safe speed bands. Press 1 or 2 to choose a level.";
+        ? "Level 2: stabilize three coupled flywheels inside 400-1000 RPM for 30 continuous seconds. Respond to 18-second ebb/flood reversals and warned dampener events before the 75-second limit."
+        : "Level 1: stabilize two coupled flywheels inside their safe RPM bands for 30 continuous seconds. No tide or dampener hazards; 90-second limit.";
     }
     if (instructionObjective) {
       instructionObjective.textContent = selectedLevel === 2
-        ? `Level 2: govern three coupled flywheels, keep all three between ${LEVEL_TWO_CONFIG.minimumSafeRpm} and ${LEVEL_TWO_ROTOR_CONFIG.safeRpm} RPM for ${LEVEL_TWO_CONFIG.objectiveSeconds} seconds, and respond to the reversing tide.`
-        : `Level 1: keep both coupled flywheels in their safe RPM bands for ${LEVEL_ONE_CONFIG.objectiveSeconds} seconds. Adjust pitch to change drive torque.`;
+        ? `Level 2: keep all three flywheels between ${LEVEL_TWO_CONFIG.minimumSafeRpm} and ${LEVEL_TWO_ROTOR_CONFIG.safeRpm} RPM continuously for ${LEVEL_TWO_CONFIG.objectiveSeconds} seconds. Complete it before ${LEVEL_TWO_CONFIG.countdownSeconds} seconds.`
+        : `Level 1: keep the left flywheel between 120 and 1200 RPM and the right between 120 and 1150 RPM for ${LEVEL_ONE_CONFIG.objectiveSeconds} continuous seconds. Complete it before ${LEVEL_ONE_CONFIG.countdownSeconds} seconds.`;
     }
     if (instructionControlKeys?.length >= 2) {
-      instructionControlKeys[0].textContent = "↑ / ↓ arrows";
+      instructionControlKeys[0].textContent = "Up / Down arrows";
       instructionControlKeys[1].textContent = selectedLevel === 2 ? "1 / 2 / 3" : "1 / 2";
     }
+    if (nodeSelectionKeys) nodeSelectionKeys.textContent = selectedLevel === 2 ? "1 / 2 / 3" : "1 / 2";
+    if (levelOneSelectButton) {
+      levelOneSelectButton.setAttribute("aria-pressed", String(selectedLevel === 1));
+      const label = levelOneSelectButton.querySelector(".level-option-state");
+      if (label) label.textContent = selectedLevel === 1 ? "SELECTED" : "INTRO";
+    }
+    if (levelTwoSelectButton) {
+      levelTwoSelectButton.setAttribute("aria-pressed", String(selectedLevel === 2));
+      const label = levelTwoSelectButton.querySelector(".level-option-state");
+      if (label) label.textContent = selectedLevel === 2 ? "SELECTED" : "ADVANCED";
+    }
     if (instructionsNote) {
-      instructionsNote.textContent = "Level 2 adds alternating ebb/flood currents and predictable off-beat acoustic dampeners that temporarily drag their marked nodes.";
+      instructionsNote.textContent = selectedLevel === 2
+        ? "Pitch ranges from 220 to 880 Hz; higher pitch increases drive torque. The shaft transfers torque between neighbors. EBB and FLOOD reverse every 18 seconds. Dampeners warn 3.5 seconds ahead and identify affected flywheels on the HUD."
+        : "Pitch ranges from 220 to 880 Hz; higher pitch increases drive torque and lower pitch reduces it. The shaft transfers torque between both flywheels. Level 1 has no tide or dampener hazards.";
     }
     if (playingPanelCopy) {
       playingPanelCopy.textContent = sessionState.level === 2
@@ -499,6 +542,7 @@
     statePanels.forEach((panel) => {
       panel.hidden = panel.dataset.gameState !== gameState;
     });
+    if (pauseGameButton) pauseGameButton.hidden = gameState !== STATES.PLAYING;
     sceneIndexState.textContent = `/ ${gameState}`;
     const activeRun = getActiveLevelRun();
     const activeResult = activeRun.result;
@@ -508,19 +552,14 @@
     sceneCaptionTitle.textContent = hasLevelResult && gameState === STATES.VICTORY ? `LEVEL ${sessionState.level} VICTORY`
       : hasLevelResult && gameState === STATES.DEFEAT ? `LEVEL ${sessionState.level} DEFEAT` : presentation.caption;
     sceneCaptionDetail.textContent = hasLevelResult ? `FINAL SCORE ${Math.floor(activeResult.score)}` : presentation.detail;
-    const levelDescription = gameState === STATES.MENU
-      ? ` Level ${selectedLevel} selected.`
-      : ` Level ${sessionState.level}${sessionState.level === 2 ? `, ${sessionState.tide.direction} current with ${Math.max(0, getTidePhaseDuration(sessionState.tide.direction) - sessionState.tide.phaseElapsed).toFixed(1)} seconds until reversal.` : ", tide current inactive."}`;
-    canvas.setAttribute("aria-label", `${gameState.toLowerCase()} state. ${presentation.caption}.${levelDescription}`);
-
     const stateMessages = {
-      MENU: `Main menu. Level ${selectedLevel} selected. Press 1 or 2 to choose, then start a session.`,
+      MENU: `Main menu. Level ${selectedLevel} selected. Choose a level button or press 1 or 2, then start a session.`,
       INSTRUCTIONS: selectedLevel === 2
-        ? "Instructions. Select a flywheel with 1, 2 or 3, then adjust its pitch with the Up or Down arrow keys."
-        : "Instructions. Select a flywheel with 1 or 2, then adjust its pitch with the Up or Down arrow keys.",
+        ? "Instructions. Select a flywheel with 1, 2 or 3, then tune with Up or Down. Keep each between 400 and 1000 RPM through currents and dampeners."
+        : "Instructions. Select a flywheel with 1 or 2, then tune with Up or Down. Keep both inside their safe RPM bands.",
       PLAYING: sessionState.level === 2
-        ? "Level 2 active. Three coupled nodes respond to pitch, tides, and predictable acoustic dampener windows."
-        : "Level 1 active. Tide current is inactive; the shaft transfers torque between both rotors.",
+        ? "Level 2 active. Three coupled flywheels. Watch the safe band, tide direction, dampener phase, and affected flywheel numbers."
+        : "Level 1 active. Two coupled flywheels. Watch both RPM gauges and keep them in their safe bands.",
       PAUSED: "Session paused. State is preserved until resumed.",
       VICTORY: hasLevelResult ? `Level ${sessionState.level} complete. ${activeResult.message} Final score: ${Math.floor(activeResult.score)}.`
         : "Development test victory presentation. No gameplay objective triggered this state.",
@@ -528,6 +567,7 @@
         : "Development test defeat presentation. No gameplay failure triggered this state.",
     };
     status.textContent = stateMessages[gameState];
+    refreshCanvasAccessibleLabel();
 
     if (victoryPanelTitle && victoryPanelCopy) {
       victoryPanelTitle.textContent = hasLevelResult ? `Level ${sessionState.level} relay stabilized.` : "Victory presentation.";
@@ -575,6 +615,8 @@
   }
 
   bindButton("start-game-button", () => transitionTo(STATES.PLAYING));
+  bindButton("select-level-one-button", () => selectLevel(1));
+  bindButton("select-level-two-button", () => selectLevel(2));
   bindButton("open-instructions-button", () => transitionTo(STATES.INSTRUCTIONS));
   bindButton("instructions-menu-button", () => transitionTo(STATES.MENU));
   bindButton("pause-game-button", () => transitionTo(STATES.PAUSED));
@@ -658,7 +700,10 @@
       tide.phaseElapsed -= getTidePhaseDuration(tide.direction);
       tide.direction = tide.direction === "EBB" ? "FLOOD" : "EBB";
     }
-    if (tide.direction !== previousDirection) audioManager.tideReversal(tide.direction);
+    if (tide.direction !== previousDirection) {
+      audioManager.tideReversal(tide.direction);
+      announceStatus(`Current reversed. ${tide.direction} is now flowing; the next reversal is in ${getTidePhaseDuration(tide.direction)} seconds.`);
+    }
 
     const targetTorque = tide.direction === "EBB" ? -TIDE_CONFIG.torque : TIDE_CONFIG.torque;
     const blend = 1 - Math.exp(-TIDE_CONFIG.reversalResponse * deltaTime);
@@ -707,7 +752,13 @@
       dampener.intensity = 0;
     }
 
-    if (dampener.phase !== previousPhase) audioManager.dampenerPhase(dampener.phase);
+    if (dampener.phase !== previousPhase) {
+      audioManager.dampenerPhase(dampener.phase);
+      if (dampener.phase !== "IDLE") {
+        const affected = dampener.affectedNodes.map((index) => index + 1).join(", ");
+        announceStatus(`Dampener ${dampener.phase.toLowerCase()}. Affected flywheel${dampener.affectedNodes.length === 1 ? "" : "s"}: ${affected}.`);
+      }
+    }
 
     return dampener.intensity;
   }
@@ -787,6 +838,10 @@
       rotor.dangerPercent = danger.dangerPercent;
       if (danger.state !== previousWarningState && danger.state !== "SAFE") {
         audioManager.warning(danger.state, getActiveRotors().indexOf(rotor));
+        const warningDescription = danger.state === "UNDERSPEED" ? "low RPM warning" : danger.state === "REDLINE" ? "redline" : "high RPM warning";
+        announceStatus(`Flywheel ${getActiveRotors().indexOf(rotor) + 1} at ${Math.round(rotor.rpm)} RPM: ${warningDescription}. Adjust pitch to recover.`);
+      } else if (danger.state === "SAFE" && previousWarningState !== "SAFE") {
+        announceStatus(`Flywheel ${getActiveRotors().indexOf(rotor) + 1} recovered to its safe RPM range at ${Math.round(rotor.rpm)} RPM.`);
       }
       if (danger.state === "SAFE") {
         rotor.warningPulseTime = 0;
@@ -795,6 +850,11 @@
       }
 
       rotor.warningPulseTime = (rotor.warningPulseTime + deltaTime) % (Math.PI * 2);
+      if (prefersReducedMotion) {
+        rotor.warningPulseTime = 0;
+        rotor.warningPulse = 0.5;
+        return;
+      }
       const pulseStrength = danger.state === "REDLINE" ? 0.12 : 0.06;
       rotor.warningPulse = 0.78 + Math.sin(rotor.warningPulseTime * 1.8) * pulseStrength;
     });
@@ -875,7 +935,20 @@
       run.objectiveProgress = Math.min(config.objectiveSeconds, run.objectiveProgress + activeTime);
       run.score += config.safeScorePerSecond * activeTime;
     } else {
+      const interrupted = run.objectiveProgress > 0;
       run.objectiveProgress = 0;
+      if (interrupted) {
+        lastAnnouncedObjectiveStep = 0;
+        announceStatus(`Level ${level} safe hold interrupted. Bring every flywheel back inside its safe RPM band to restart progress.`);
+      }
+    }
+
+    if (allSafe) {
+      const progressStep = Math.floor(run.objectiveProgress / 10) * 10;
+      if (progressStep > lastAnnouncedObjectiveStep && progressStep < config.objectiveSeconds) {
+        lastAnnouncedObjectiveStep = progressStep;
+        announceStatus(`Level ${level} safe hold: ${progressStep} of ${config.objectiveSeconds} seconds.`);
+      }
     }
 
     if (run.objectiveProgress >= config.objectiveSeconds - 1e-6) {
@@ -908,6 +981,7 @@
     rotor.pitchFeedbackRemaining = PITCH_SETTINGS.feedbackDuration;
     audioManager.pitchChange(direction, rotorIndex);
     renderScene();
+    announceStatus(`Flywheel ${rotorIndex + 1} pitch ${direction > 0 ? "raised" : "lowered"} to ${Math.round(rotor.pitchHz)} hertz.`);
     return true;
   }
 
@@ -915,6 +989,7 @@
     if (gameState !== STATES.PLAYING || !getActiveRotors()[rotorIndex] || selectedRotorIndex === rotorIndex) return false;
     selectedRotorIndex = rotorIndex;
     renderScene();
+    announceStatus(`Flywheel ${rotorIndex + 1} selected. Current speed ${Math.round(rotors[rotorIndex].rpm)} RPM, pitch ${Math.round(rotors[rotorIndex].pitchHz)} hertz.`);
     return true;
   }
 
@@ -1056,9 +1131,9 @@
     const activeRotors = getActiveRotors();
     const isThreeNode = activeRotors.length === 3;
     const radius = isThreeNode
-      ? Math.max(15, Math.min(width * 0.095, height * 0.16))
+      ? Math.max(15, Math.min(width * 0.095, height * 0.125))
       : Math.max(18, Math.min(width * 0.145, height * 0.18));
-    const centerY = height * 0.59;
+    const centerY = height * (isThreeNode ? 0.665 : 0.59);
     const nodeFractions = isThreeNode ? [0.17, 0.5, 0.83] : [0.29, 0.71];
     return {
       radius,
@@ -1113,7 +1188,9 @@
     const warning = dampener.phase === "WARNING";
     const active = dampener.phase === "ACTIVE";
     context.save();
-    context.globalAlpha = active ? 0.55 + dampener.intensity * 0.35 : warning ? 0.78 : 0.4;
+    context.globalAlpha = active
+      ? prefersReducedMotion ? 0.72 : 0.55 + dampener.intensity * 0.35
+      : warning ? 0.78 : 0.4;
     context.beginPath();
     context.arc(node.x, node.y, radius * (active ? 1.22 : 1.18), 0, Math.PI * 2);
     context.strokeStyle = warning ? "#efc36f" : active ? "#ec786c" : "#a9c6d5";
@@ -1499,29 +1576,33 @@
     context.fill();
 
     context.textAlign = "center";
-    context.textBaseline = "top";
+    context.textBaseline = "bottom";
     context.font = `600 ${Math.max(5, radius * 0.07)}px Consolas, monospace`;
-    context.fillStyle = selected ? "rgba(247, 222, 178, 0.96)" : "rgba(226, 212, 189, 0.72)";
     const pitchLabel = ["I", "II", "III"][index] || String(index + 1);
-    context.fillText(`PITCH ${pitchLabel}  ${Math.round(rotor.pitchHz)} HZ`, node.x, railY + radius * 0.13);
     if (rotor.pitchFeedbackRemaining > 0) {
       context.globalAlpha = Math.min(1, rotor.pitchFeedbackRemaining / 0.2);
-      context.textBaseline = "bottom";
       context.fillStyle = rotor.pitchFeedbackDirection > 0 ? "#c5dfa5" : "#e1aa93";
-      context.fillText(rotor.pitchFeedbackDirection > 0 ? "PITCH RAISED  ↑" : "PITCH LOWERED  ↓", node.x, railY - radius * 0.12);
+      context.fillText(`PITCH ${rotor.pitchFeedbackDirection > 0 ? "RAISED" : "LOWERED"}  ${Math.round(rotor.pitchHz)} HZ`, node.x, railY - radius * 0.07);
+    } else {
+      context.fillStyle = selected ? "rgba(247, 222, 178, 0.96)" : "rgba(226, 212, 189, 0.72)";
+      context.fillText(`PITCH ${pitchLabel}  ${Math.round(rotor.pitchHz)} HZ`, node.x, railY - radius * 0.07);
     }
     context.restore();
   }
 
   function drawMachine(width, height) {
     const layout = getMachineLayout(width, height);
+    const showRotorReadouts = gameState !== STATES.MENU && gameState !== STATES.INSTRUCTIONS;
     drawShaft(layout);
     layout.nodes.forEach((node, index) => {
-      drawSelectionHighlight(node, layout.radius, index);
-      drawWarningHighlight(node, layout.radius, index);
-      drawDampenerHighlight(node, layout.radius, index);
-      drawTachometer(node, layout.radius, index);
+      if (showRotorReadouts) {
+        drawSelectionHighlight(node, layout.radius, index);
+        drawWarningHighlight(node, layout.radius, index);
+        drawDampenerHighlight(node, layout.radius, index);
+        drawTachometer(node, layout.radius, index);
+      }
       drawFlywheel(node, layout.radius, flywheelAngles[index]);
+      if (!showRotorReadouts) return;
       drawRpmReadout(node, layout.radius);
       drawMalletAndPitch(node, layout.radius, index);
       context.save();

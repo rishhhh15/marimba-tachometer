@@ -21,26 +21,27 @@
             <span class="brand-subtitle">MECHANICAL RHYTHM / G0750</span>
           </span>
         </a>
-        <div class="phase-indicator" aria-label="Development phase 3: responsive visual foundation">
+        <div class="phase-indicator" aria-label="Two playable game levels">
           <span class="phase-light" aria-hidden="true"></span>
-          <span><span class="phase-name">PHASE 03</span><span class="phase-divider">/</span><span class="phase-detail">VISUAL FOUNDATION</span></span>
+          <span><span class="phase-name">TWO LEVELS</span><span class="phase-divider">/</span><span class="phase-detail">MECHANICAL ARCADE</span></span>
         </div>
       </header>
 
       <section class="intro" id="top" aria-labelledby="scene-title">
         <p class="eyebrow"><span class="eyebrow-rule" aria-hidden="true"></span> G0750 / CHAMBER PREVIEW</p>
         <h1 id="scene-title">A machine tuned<br><span>against the dark.</span></h1>
-        <p class="intro-copy">A marimba-like engine room waits in silence. Its coupled machinery and playable tachometers will arrive in later phases.</p>
+        <p class="intro-copy">Tune mallet pitch to govern coupled flywheels, ride the reversing tide, and keep the machine inside its safe speed bands.</p>
       </section>
 
       <section class="scene-frame" id="game-scene" aria-labelledby="scene-label">
-        <h2 class="visually-hidden" id="scene-label">Mechanical amphitheater scene preview</h2>
+        <h2 class="visually-hidden" id="scene-label">Marimba Tachometer game scene</h2>
         <canvas
           id="game-canvas"
           width="1280"
           height="720"
           tabindex="0"
-          aria-label="An atmospheric, empty mechanical amphitheater. Interactive game systems are not active yet."
+          aria-describedby="game-status"
+          aria-label="Marimba Tachometer game scene. Use the menu to choose a level or read the instructions."
         >
           Your browser does not support the HTML5 Canvas. The Marimba Tachometer scene requires a modern browser.
         </canvas>
@@ -54,15 +55,21 @@
           <span id="scene-caption-detail">NO SESSION ACTIVE</span>
         </div>
 
-        <button class="audio-toggle" id="audio-toggle-button" type="button" aria-label="Enable sound" aria-pressed="false">
-          SOUND OFF
-        </button>
-
         <div class="state-panel-layer">
           <section class="state-panel" data-game-state="MENU" aria-labelledby="menu-panel-title">
             <p class="panel-eyebrow">CHAMBER CONTROL / 01</p>
             <h2 id="menu-panel-title">The chamber is waiting.</h2>
-            <p>Adjust planned mallet pitches to govern coupled flywheel and shaft speeds. Keep every node below its redline.</p>
+            <p id="menu-level-description">Choose a level, then tune mallet pitch to govern its coupled flywheels.</p>
+            <div class="level-picker" role="group" aria-label="Choose a game level">
+              <button class="level-option" id="select-level-one-button" type="button" aria-label="Level 1: two flywheels, 90-second timer, 30-second safe hold" aria-pressed="true">
+                <span class="level-option-title">LEVEL 1 <span class="level-option-state">SELECTED</span></span>
+                <span class="level-option-copy">Two nodes | 90 seconds | no hazards</span>
+              </button>
+              <button class="level-option" id="select-level-two-button" type="button" aria-label="Level 2: three flywheels, reversing tides, acoustic dampeners, 75-second timer" aria-pressed="false">
+                <span class="level-option-title">LEVEL 2 <span class="level-option-state">ADVANCED</span></span>
+                <span class="level-option-copy">Three nodes | tides | dampeners</span>
+              </button>
+            </div>
             <div class="panel-actions">
               <button class="panel-button panel-button-primary" id="start-game-button" type="button" data-autofocus>START GAME</button>
               <button class="panel-button" id="open-instructions-button" type="button">INSTRUCTIONS</button>
@@ -70,28 +77,25 @@
           </section>
 
           <section class="state-panel state-panel-instructions" data-game-state="INSTRUCTIONS" aria-labelledby="instructions-panel-title" hidden>
-            <p class="panel-eyebrow">OPERATING BRIEF / PLANNED CONTROLS</p>
+            <p class="panel-eyebrow">OPERATING BRIEF / ACTIVE CONTROLS</p>
             <h2 id="instructions-panel-title">Govern the machine.</h2>
-            <p>Change mallet pitch in response to tachometer feedback. Flywheels and their connected shaft speeds are intended to remain below their redline limits.</p>
+            <p id="instructions-objective">Tune each mallet pitch to keep coupled flywheels inside the safe RPM bands until the relay stabilizes.</p>
             <dl class="control-list">
               <div><dt>Adjust selected pitch</dt><dd>Up / Down arrows</dd></div>
-              <div><dt>Select a node</dt><dd>Left / Right arrows</dd></div>
+              <div><dt>Select a flywheel</dt><dd id="node-selection-keys">1 / 2</dd></div>
               <div><dt>Pause or resume</dt><dd>Space / Escape / P</dd></div>
               <div><dt>Restart after a run</dt><dd>R</dd></div>
             </dl>
-            <p class="planned-note">Controls are planned and are not active in this phase. Level 1 introduces two nodes; Level 2 adds reversing tides and off-beat acoustic dampeners.</p>
+            <p class="planned-note" id="instructions-details">The shaft transfers torque between linked flywheels. Level 2 adds reversing currents and warned dampener events.</p>
             <div class="panel-actions">
               <button class="panel-button" id="instructions-menu-button" type="button" data-autofocus>RETURN TO MENU</button>
             </div>
           </section>
 
           <section class="state-panel" data-game-state="PLAYING" aria-labelledby="playing-panel-title" hidden>
-            <p class="panel-eyebrow">PHASE 03 / VISUAL FOUNDATION</p>
+            <p class="panel-eyebrow">LIVE SESSION</p>
             <h2 id="playing-panel-title">Session started.</h2>
-            <p>The chamber session is active. The flywheel, pitch, and level simulations are reserved for later phases.</p>
-            <div class="panel-actions">
-              <button class="panel-button panel-button-primary" id="pause-game-button" type="button" data-autofocus>PAUSE</button>
-            </div>
+            <p>Use the tachometers and status strip to govern each selected flywheel.</p>
           </section>
 
           <section class="state-panel" data-game-state="PAUSED" aria-labelledby="paused-panel-title" hidden>
@@ -105,34 +109,42 @@
           </section>
 
           <section class="state-panel" data-game-state="VICTORY" aria-labelledby="victory-panel-title" hidden>
-            <p class="panel-eyebrow">DEVELOPMENT TEST STATE</p>
-            <h2 id="victory-panel-title">Victory presentation.</h2>
-            <p>No victory objective is active yet. This screen is reserved for controlled development and test transitions.</p>
+            <p class="panel-eyebrow">RELAY COMPLETE</p>
+            <h2 id="victory-panel-title">Relay stabilized.</h2>
+            <p>The relay objective is complete.</p>
             <div class="panel-actions">
-              <button class="panel-button panel-button-primary" id="victory-restart-button" type="button" data-autofocus>RESTART SESSION</button>
+              <button class="panel-button panel-button-primary" id="victory-restart-button" type="button" data-autofocus>RETRY LEVEL</button>
               <button class="panel-button" id="victory-menu-button" type="button">MAIN MENU</button>
             </div>
           </section>
 
           <section class="state-panel" data-game-state="DEFEAT" aria-labelledby="defeat-panel-title" hidden>
-            <p class="panel-eyebrow">DEVELOPMENT TEST STATE</p>
-            <h2 id="defeat-panel-title">Defeat presentation.</h2>
-            <p>No defeat trigger is active yet. Failure conditions will be added with the machine simulation.</p>
+            <p class="panel-eyebrow">RELAY FAILED</p>
+            <h2 id="defeat-panel-title">Machine stopped.</h2>
+            <p>A rotor reached its critical RPM or the countdown expired.</p>
             <div class="panel-actions">
-              <button class="panel-button panel-button-primary" id="defeat-restart-button" type="button" data-autofocus>RESTART SESSION</button>
+              <button class="panel-button panel-button-primary" id="defeat-restart-button" type="button" data-autofocus>RETRY LEVEL</button>
               <button class="panel-button" id="defeat-menu-button" type="button">MAIN MENU</button>
             </div>
           </section>
         </div>
       </section>
 
-      <div class="status-line" id="game-status" role="status" aria-live="polite" aria-atomic="true">
-        Main menu. Start a session or review the planned controls.
+      <div class="status-bar">
+        <div class="status-line" id="game-status" role="status" aria-live="polite" aria-atomic="true">
+          Main menu. Choose a level, start a session, or review the controls.
+        </div>
+        <div class="status-actions">
+          <button class="panel-button panel-button-primary status-action-button" id="pause-game-button" type="button" hidden>PAUSE</button>
+          <button class="audio-toggle" id="audio-toggle-button" type="button" aria-label="Enable sound" aria-pressed="false">
+            SOUND OFF
+          </button>
+        </div>
       </div>
 
       <footer class="site-footer">
         <span>G0750 <span class="footer-separator">/</span> MARIMBA TACHOMETER</span>
-        <span>VISUAL FOUNDATION <span class="footer-separator">/</span> PHASE 03</span>
+        <span>LEVEL 1 / INTRODUCTORY <span class="footer-separator">·</span> LEVEL 2 / ADVANCED</span>
       </footer>
     </main>
   </body>
