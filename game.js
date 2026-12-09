@@ -73,6 +73,12 @@
     Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9, safeRpm: 1150, warningRpm: 1450, redlineRpm: 1800 }),
   ]);
   const COUPLING_CONFIG = Object.freeze({ stiffness: 0.01, damping: 0.12, maximumStep: 1 / 120 });
+  const TIDE_CONFIG = Object.freeze({
+    ebbDuration: 18,
+    floodDuration: 18,
+    torque: 24,
+    reversalResponse: 1.1,
+  });
   const rotors = ROTOR_CONFIG.map((config) => ({
     ...config,
     rpm: config.initialRpm,
@@ -89,6 +95,7 @@
   let selectedRotorIndex = 0;
   const couplingState = { relativeTwist: 0, torque: 0, speedDifference: 0 };
   let gameState = STATES.MENU;
+  let selectedLevel = 1;
   let sessionState = createFreshSessionState();
   const pressedKeys = new Set();
   let pointerIsDown = false;
@@ -102,13 +109,24 @@
   let pageVisible = document.visibilityState !== "hidden";
 
   function createFreshSessionState() {
-    // Objectives and level-specific state will be added separately from rotor physics.
-    return Object.create(null);
+    return {
+      level: selectedLevel,
+      tide: { direction: "EBB", phaseElapsed: 0, torque: 0 },
+    };
   }
 
   function clearTransientInput() {
     pressedKeys.clear();
     pointerIsDown = false;
+  }
+
+  function selectLevel(level) {
+    if (gameState !== STATES.MENU || (level !== 1 && level !== 2) || selectedLevel === level) return false;
+    selectedLevel = level;
+    resetSession();
+    updateStatePresentation();
+    renderScene();
+    return true;
   }
 
   function resetSession() {
@@ -135,7 +153,7 @@
   function updateStatePresentation() {
     const presentation = STATE_PRESENTATION[gameState];
     if (menuPanelCopy) {
-      menuPanelCopy.textContent = "Tune each mallet pitch to change its flywheel's drive torque. A shared shaft transfers torque between them; keep both speeds below their redlines.";
+      menuPanelCopy.textContent = `Level ${selectedLevel} selected. Tune each mallet pitch to change its flywheel's drive torque and keep both speeds below their redlines${selectedLevel === 2 ? "; alternating ebb and flood currents affect both rotors" : ""}. Press 1 or 2 to choose a level.`;
     }
     if (instructionObjective) {
       instructionObjective.textContent = "Select a flywheel and change its mallet pitch. Higher pitches increase its drive torque; lower pitches reduce it.";
@@ -145,10 +163,12 @@
       instructionControlKeys[1].textContent = "1 / 2";
     }
     if (instructionsNote) {
-      instructionsNote.textContent = "Pitch controls and shaft coupling are active. Tide currents and acoustic dampeners are reserved for later phases.";
+      instructionsNote.textContent = "Pitch controls and shaft coupling are active. Level 2 adds alternating ebb and flood currents; acoustic dampeners are reserved for a later phase.";
     }
     if (playingPanelCopy) {
-      playingPanelCopy.textContent = "Both flywheels share a damped shaft coupling. Adjust each mallet pitch to change its own drive torque; tides and acoustic dampeners are reserved for later phases.";
+      playingPanelCopy.textContent = sessionState.level === 2
+        ? "Level 2 current alternates between ebb and flood, applying smooth torque to both coupled flywheels. Adjust each mallet pitch to govern their speeds."
+        : "Level 1 has no active tide current. Adjust each mallet pitch to govern the two flywheels connected by a damped shaft.";
     }
     statePanels.forEach((panel) => {
       panel.hidden = panel.dataset.gameState !== gameState;
@@ -157,12 +177,17 @@
     sceneStateLabel.textContent = presentation.label;
     sceneCaptionTitle.textContent = presentation.caption;
     sceneCaptionDetail.textContent = presentation.detail;
-    canvas.setAttribute("aria-label", `${gameState.toLowerCase()} state. ${presentation.caption}.`);
+    const levelDescription = gameState === STATES.MENU
+      ? ` Level ${selectedLevel} selected.`
+      : ` Level ${sessionState.level}${sessionState.level === 2 ? `, ${sessionState.tide.direction} current with ${Math.max(0, getTidePhaseDuration(sessionState.tide.direction) - sessionState.tide.phaseElapsed).toFixed(1)} seconds until reversal.` : ", tide current inactive."}`;
+    canvas.setAttribute("aria-label", `${gameState.toLowerCase()} state. ${presentation.caption}.${levelDescription}`);
 
     const stateMessages = {
-      MENU: "Main menu. Start a session or review the planned controls.",
+      MENU: `Main menu. Level ${selectedLevel} selected. Press 1 or 2 to choose, then start a session.`,
       INSTRUCTIONS: "Instructions. Select a flywheel with 1 or 2, then adjust its pitch with the Up or Down arrow keys.",
-      PLAYING: "Coupled flywheel session active. The shaft transfers torque between both rotors.",
+      PLAYING: sessionState.level === 2
+        ? "Level 2 active. Alternating ebb and flood currents are applying smooth torque to both rotors."
+        : "Level 1 active. Tide current is inactive; the shaft transfers torque between both rotors.",
       PAUSED: "Session paused. State is preserved until resumed.",
       VICTORY: "Development test victory presentation. No gameplay objective triggered this state.",
       DEFEAT: "Development test defeat presentation. No gameplay failure triggered this state.",
@@ -256,14 +281,34 @@
     return COUPLING_CONFIG.stiffness * relativeTwist + COUPLING_CONFIG.damping * relativeSpeed;
   }
 
-  function evaluateCoupledDerivative(state, driveTorqueLeft, driveTorqueRight) {
+  function getTidePhaseDuration(direction) {
+    return direction === "EBB" ? TIDE_CONFIG.ebbDuration : TIDE_CONFIG.floodDuration;
+  }
+
+  function updateTideCurrent(deltaTime) {
+    const tide = sessionState.tide;
+    if (sessionState.level !== 2 || !Number.isFinite(deltaTime) || deltaTime <= 0) return 0;
+
+    tide.phaseElapsed += deltaTime;
+    while (tide.phaseElapsed >= getTidePhaseDuration(tide.direction)) {
+      tide.phaseElapsed -= getTidePhaseDuration(tide.direction);
+      tide.direction = tide.direction === "EBB" ? "FLOOD" : "EBB";
+    }
+
+    const targetTorque = tide.direction === "EBB" ? -TIDE_CONFIG.torque : TIDE_CONFIG.torque;
+    const blend = 1 - Math.exp(-TIDE_CONFIG.reversalResponse * deltaTime);
+    tide.torque += (targetTorque - tide.torque) * blend;
+    return Number.isFinite(tide.torque) ? tide.torque : 0;
+  }
+
+  function evaluateCoupledDerivative(state, driveTorqueLeft, driveTorqueRight, tideTorque = 0) {
     const leftRpm = clampRpm(state[0]);
     const rightRpm = clampRpm(state[1]);
     const relativeTwist = Number.isFinite(state[2]) ? state[2] : 0;
     const couplingTorque = calculateCouplingTorque(leftRpm, rightRpm, relativeTwist);
     return [
-      ((Number.isFinite(driveTorqueLeft) ? driveTorqueLeft : 0) - rotors[0].resistance * leftRpm + couplingTorque) / rotors[0].inertia,
-      ((Number.isFinite(driveTorqueRight) ? driveTorqueRight : 0) - rotors[1].resistance * rightRpm - couplingTorque) / rotors[1].inertia,
+      ((Number.isFinite(driveTorqueLeft) ? driveTorqueLeft : 0) + (Number.isFinite(tideTorque) ? tideTorque : 0) - rotors[0].resistance * leftRpm + couplingTorque) / rotors[0].inertia,
+      ((Number.isFinite(driveTorqueRight) ? driveTorqueRight : 0) + (Number.isFinite(tideTorque) ? tideTorque : 0) - rotors[1].resistance * rightRpm - couplingTorque) / rotors[1].inertia,
       rightRpm - leftRpm,
     ];
   }
@@ -273,15 +318,16 @@
   }
 
   // RK4 integrates the two-rotor/shaft system together so internal torque is paired exactly.
-  function integrateCoupledStep(state, deltaTime, driveTorqueLeft, driveTorqueRight) {
+  function integrateCoupledStep(state, deltaTime, driveTorqueLeft, driveTorqueRight, tideTorque = 0) {
     const safeState = [clampRpm(state[0]), clampRpm(state[1]), Number.isFinite(state[2]) ? state[2] : 0];
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return safeState;
     const safeDriveLeft = Number.isFinite(driveTorqueLeft) ? driveTorqueLeft : 0;
     const safeDriveRight = Number.isFinite(driveTorqueRight) ? driveTorqueRight : 0;
-    const k1 = evaluateCoupledDerivative(safeState, safeDriveLeft, safeDriveRight);
-    const k2 = evaluateCoupledDerivative(addScaledDerivative(safeState, k1, deltaTime / 2), safeDriveLeft, safeDriveRight);
-    const k3 = evaluateCoupledDerivative(addScaledDerivative(safeState, k2, deltaTime / 2), safeDriveLeft, safeDriveRight);
-    const k4 = evaluateCoupledDerivative(addScaledDerivative(safeState, k3, deltaTime), safeDriveLeft, safeDriveRight);
+    const safeTideTorque = Number.isFinite(tideTorque) ? tideTorque : 0;
+    const k1 = evaluateCoupledDerivative(safeState, safeDriveLeft, safeDriveRight, safeTideTorque);
+    const k2 = evaluateCoupledDerivative(addScaledDerivative(safeState, k1, deltaTime / 2), safeDriveLeft, safeDriveRight, safeTideTorque);
+    const k3 = evaluateCoupledDerivative(addScaledDerivative(safeState, k2, deltaTime / 2), safeDriveLeft, safeDriveRight, safeTideTorque);
+    const k4 = evaluateCoupledDerivative(addScaledDerivative(safeState, k3, deltaTime), safeDriveLeft, safeDriveRight, safeTideTorque);
     const result = safeState.map((value, index) => value + (deltaTime / 6) * (k1[index] + 2 * k2[index] + 2 * k3[index] + k4[index]));
     return [clampRpm(result[0]), clampRpm(result[1]), Number.isFinite(result[2]) ? result[2] : 0];
   }
@@ -327,7 +373,8 @@
       const state = [rotors[0].rpm, rotors[1].rpm, couplingState.relativeTwist];
       const driveTorqueLeft = rotors[0].driveTorque * (rotors[0].appliedPitchHz / PITCH_SETTINGS.defaultHz);
       const driveTorqueRight = rotors[1].driveTorque * (rotors[1].appliedPitchHz / PITCH_SETTINGS.defaultHz);
-      const next = integrateCoupledStep(state, stepTime, driveTorqueLeft, driveTorqueRight);
+      const tideTorque = updateTideCurrent(stepTime);
+      const next = integrateCoupledStep(state, stepTime, driveTorqueLeft, driveTorqueRight, tideTorque);
       rotors[0].rpm = clampRotorRpm(next[0], rotors[0]);
       rotors[1].rpm = clampRotorRpm(next[1], rotors[1]);
       couplingState.relativeTwist = Number.isFinite(next[2]) ? next[2] : 0;
@@ -947,6 +994,47 @@
     context.fillStyle = gameState === STATES.DEFEAT ? "rgba(235, 179, 162, 0.55)" : "rgba(227, 196, 142, 0.55)";
     context.fillText(`G0750  /  ${gameState}`, width / 2, Math.max(42, height * 0.13));
     context.restore();
+    drawTideHud(width, height);
+  }
+
+  function drawTideHud(width, height) {
+    const level = gameState === STATES.MENU ? selectedLevel : sessionState.level;
+    const panelWidth = Math.max(0, Math.min(width - 20, 430));
+    if (panelWidth < 1) return;
+    const panelHeight = width < 420 ? 42 : 38;
+    const panelX = (width - panelWidth) / 2;
+    const panelY = Math.max(28, height * 0.19);
+    drawRoundedBox(panelX, panelY, panelWidth, panelHeight, 7, "rgba(11, 12, 16, 0.82)", "rgba(191, 158, 107, 0.62)");
+
+    context.save();
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#e6cea5";
+    context.font = `700 ${width < 360 ? 7 : width < 560 ? 8 : 9}px Consolas, monospace`;
+    if (level !== 2) {
+      const label = gameState === STATES.MENU
+        ? `LEVEL 1 SELECTED  ·  PRESS 1 OR 2 TO CHOOSE`
+        : "LEVEL 1  ·  TIDE CURRENT INACTIVE";
+      context.fillText(label, width / 2, panelY + panelHeight / 2);
+      context.restore();
+      return;
+    }
+
+    const tide = sessionState.tide;
+    const directionSign = tide.direction === "EBB" ? -1 : 1;
+    const isTurning = Math.sign(tide.torque) !== 0 && Math.sign(tide.torque) !== directionSign && Math.abs(tide.torque) > 0.3;
+    const directionLabel = isTurning
+      ? `${tide.direction === "EBB" ? "FLOOD" : "EBB"} → ${tide.direction}  /  TURNING`
+      : tide.direction;
+    const strength = Math.round(Math.min(100, Math.abs(tide.torque) / TIDE_CONFIG.torque * 100));
+    const timeRemaining = Math.max(0, getTidePhaseDuration(tide.direction) - tide.phaseElapsed);
+    const statusY = width < 420 ? panelY + 12 : panelY + 11;
+    context.fillStyle = tide.direction === "EBB" ? "#b9c9d6" : "#edc17c";
+    context.fillText(`LEVEL 2  ·  ${directionLabel}`, width / 2, statusY);
+    context.fillStyle = "rgba(238, 227, 208, 0.9)";
+    context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
+    context.fillText(`CURRENT ${strength}%  ·  REVERSAL IN ${timeRemaining.toFixed(1)}s`, width / 2, panelY + panelHeight - 11);
+    context.restore();
   }
 
   // Rotor physics advances only during a live session; presentation motion stays separate.
@@ -1001,6 +1089,12 @@
     const selectedIndex = key === "1" ? 0 : key === "2" ? 1 : -1;
     const pitchDirection = event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
     const isPitchAction = selectedIndex >= 0 || pitchDirection !== 0;
+
+    if (gameState === STATES.MENU && selectedIndex >= 0) {
+      event.preventDefault();
+      if (!event.repeat) selectLevel(selectedIndex + 1);
+      return;
+    }
 
     if (gameState === STATES.PLAYING && isPitchAction) {
       event.preventDefault();
