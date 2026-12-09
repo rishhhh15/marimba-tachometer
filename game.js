@@ -555,7 +555,11 @@
       : hasLevelResult && gameState === STATES.DEFEAT ? "RELAY FAILED" : presentation.label;
     sceneCaptionTitle.textContent = hasLevelResult && gameState === STATES.VICTORY ? `LEVEL ${sessionState.level} VICTORY`
       : hasLevelResult && gameState === STATES.DEFEAT ? `LEVEL ${sessionState.level} DEFEAT` : presentation.caption;
-    sceneCaptionDetail.textContent = hasLevelResult ? `FINAL SCORE ${Math.floor(activeResult.score)}` : presentation.detail;
+    sceneCaptionDetail.textContent = hasLevelResult
+      ? `FINAL SCORE ${Math.floor(activeResult.score)}`
+      : gameState === STATES.INSTRUCTIONS
+        ? `${selectedLevel === 2 ? "1 / 2 / 3" : "1 / 2"} SELECT  ·  ARROWS TUNE`
+        : presentation.detail;
     const stateMessages = {
       MENU: `Main menu. Level ${selectedLevel} selected. Choose a level button or press 1 or 2, then start a session.`,
       INSTRUCTIONS: selectedLevel === 2
