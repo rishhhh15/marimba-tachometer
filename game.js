@@ -76,14 +76,15 @@
     feedbackDuration: 0.8,
   });
   const ROTOR_CONFIG = Object.freeze([
-    Object.freeze({ initialRpm: 540, driveTorque: 65, resistance: 0.07, inertia: 2.2, safeRpm: 1200, warningRpm: 1500, redlineRpm: 1800 }),
-    Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9, safeRpm: 1150, warningRpm: 1450, redlineRpm: 1800 }),
+    Object.freeze({ initialRpm: 540, driveTorque: 65, resistance: 0.07, inertia: 2.2, safeRpm: 1200, warningRpm: 1380, redlineRpm: 1800 }),
+    Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9, safeRpm: 1150, warningRpm: 1360, redlineRpm: 1800 }),
   ]);
   const COUPLING_CONFIG = Object.freeze({ stiffness: 0.01, damping: 0.12, maximumStep: 1 / 120 });
   const TIDE_CONFIG = Object.freeze({
     ebbDuration: 18,
     floodDuration: 18,
-    torque: 24,
+    // Large enough to require pitch corrections, but still counterable at the pitch limits.
+    torque: 44,
     reversalResponse: 1.1,
   });
   const DAMPENER_CONFIG = Object.freeze({
@@ -103,25 +104,30 @@
   const LEVEL_ONE_CONFIG = Object.freeze({
     countdownSeconds: 90,
     objectiveSeconds: 30,
+    minimumSafeRpm: ROTOR_LIMITS.minimumRpm,
+    minimumWarningRpm: ROTOR_LIMITS.minimumRpm,
     safeScorePerSecond: 12,
     completionBonus: 500,
-    criticalFailureRpm: 1500,
+    criticalFailureRpm: 1650,
   });
   const LEVEL_TWO_ROTOR_CONFIG = Object.freeze({
     initialRpm: 760,
     driveTorque: 52,
     resistance: 0.078,
-    inertia: 2.0,
-    safeRpm: 1100,
-    warningRpm: 1380,
+    // Lower inertia makes the advanced node respond to player corrections sooner.
+    inertia: 1.3,
+    safeRpm: 1000,
+    warningRpm: 1200,
     redlineRpm: 1800,
   });
   const LEVEL_TWO_CONFIG = Object.freeze({
     countdownSeconds: 75,
     objectiveSeconds: 30,
+    minimumSafeRpm: 400,
+    minimumWarningRpm: 500,
     safeScorePerSecond: 18,
     completionBonus: 1000,
-    criticalFailureRpm: 1500,
+    criticalFailureRpm: 1600,
   });
   const rotors = [...ROTOR_CONFIG, LEVEL_TWO_ROTOR_CONFIG].map((config) => ({
     ...config,
@@ -475,7 +481,7 @@
     }
     if (instructionObjective) {
       instructionObjective.textContent = selectedLevel === 2
-        ? `Level 2: govern three coupled flywheels, keep all three in their safe RPM bands for ${LEVEL_TWO_CONFIG.objectiveSeconds} seconds, and respond to the reversing tide.`
+        ? `Level 2: govern three coupled flywheels, keep all three between ${LEVEL_TWO_CONFIG.minimumSafeRpm} and ${LEVEL_TWO_ROTOR_CONFIG.safeRpm} RPM for ${LEVEL_TWO_CONFIG.objectiveSeconds} seconds, and respond to the reversing tide.`
         : `Level 1: keep both coupled flywheels in their safe RPM bands for ${LEVEL_ONE_CONFIG.objectiveSeconds} seconds. Adjust pitch to change drive torque.`;
     }
     if (instructionControlKeys?.length >= 2) {
@@ -487,7 +493,7 @@
     }
     if (playingPanelCopy) {
       playingPanelCopy.textContent = sessionState.level === 2
-        ? `Level 2 objective: hold all three nodes in their safe RPM bands for ${LEVEL_TWO_CONFIG.objectiveSeconds} continuous seconds. Govern all three pitches through ebb/flood currents and off-beat dampener windows before the ${LEVEL_TWO_CONFIG.countdownSeconds}-second timer expires.`
+        ? `Level 2 objective: hold all three nodes between ${LEVEL_TWO_CONFIG.minimumSafeRpm} and ${LEVEL_TWO_ROTOR_CONFIG.safeRpm} RPM for ${LEVEL_TWO_CONFIG.objectiveSeconds} continuous seconds. Govern all three pitches through ebb/flood currents and off-beat dampener windows before the ${LEVEL_TWO_CONFIG.countdownSeconds}-second timer expires.`
         : `Level 1 objective: keep both flywheels in their safe RPM bands for ${LEVEL_ONE_CONFIG.objectiveSeconds} continuous seconds before the ${LEVEL_ONE_CONFIG.countdownSeconds}-second timer expires. Tide and dampeners are inactive.`;
     }
     statePanels.forEach((panel) => {
@@ -605,14 +611,30 @@
     return Math.min(rotor.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rpm));
   }
 
+  function getRotorSafeMaximum(rotor) {
+    return sessionState.level === 2 ? LEVEL_TWO_ROTOR_CONFIG.safeRpm : rotor.safeRpm;
+  }
+
+  function getRotorWarningThreshold(rotor) {
+    return sessionState.level === 2 ? LEVEL_TWO_ROTOR_CONFIG.warningRpm : rotor.warningRpm;
+  }
+
   function getRotorDanger(rpm, rotor) {
-    const safeRpm = Math.min(rotor.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rotor.safeRpm));
-    const warningRpm = Math.min(rotor.redlineRpm, Math.max(safeRpm, rotor.warningRpm));
-    const dangerPercent = Math.round(Math.min(100, Math.max(0,
-      ((clampRotorRpm(rpm, rotor) - safeRpm) / Math.max(1, rotor.redlineRpm - safeRpm)) * 100,
+    const safeRpm = Math.min(rotor.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, getRotorSafeMaximum(rotor)));
+    const warningRpm = Math.min(rotor.redlineRpm, Math.max(safeRpm, getRotorWarningThreshold(rotor)));
+    const levelConfig = getActiveLevelConfig();
+    const minimumSafeRpm = Math.min(safeRpm, Math.max(ROTOR_LIMITS.minimumRpm, levelConfig.minimumSafeRpm ?? ROTOR_LIMITS.minimumRpm));
+    const minimumWarningRpm = Math.max(minimumSafeRpm, Math.min(safeRpm, levelConfig.minimumWarningRpm ?? minimumSafeRpm));
+    const boundedRpm = clampRotorRpm(rpm, rotor);
+    const lowSpeedDanger = boundedRpm <= minimumWarningRpm && minimumWarningRpm > ROTOR_LIMITS.minimumRpm;
+    const dangerPercent = Math.round(Math.min(100, Math.max(0, lowSpeedDanger
+      ? ((minimumWarningRpm - boundedRpm) / Math.max(1, minimumWarningRpm - minimumSafeRpm)) * 100
+      : ((boundedRpm - safeRpm) / Math.max(1, rotor.redlineRpm - safeRpm)) * 100,
     )));
-    const state = rpm >= rotor.redlineRpm ? "REDLINE" : rpm >= warningRpm ? "WARNING" : "SAFE";
-    return { state, dangerPercent, safeRpm, warningRpm, redlineRpm: rotor.redlineRpm };
+    const state = rpm >= rotor.redlineRpm ? "REDLINE"
+      : rpm >= warningRpm ? "WARNING"
+        : lowSpeedDanger ? "UNDERSPEED" : "SAFE";
+    return { state, dangerPercent, minimumSafeRpm, minimumWarningRpm, safeRpm, warningRpm, redlineRpm: rotor.redlineRpm };
   }
 
   // Positive torque accelerates the left rotor and applies the same negative torque to the right.
@@ -846,7 +868,7 @@
     run.timeRemaining = Math.max(0, run.timeRemaining - activeTime);
     if (run.timeRemaining <= 1e-6) run.timeRemaining = 0;
     const allSafe = activeRotors.every((rotor) =>
-      Number.isFinite(rotor.rpm) && rotor.rpm >= ROTOR_LIMITS.minimumRpm && rotor.rpm <= rotor.safeRpm,
+      Number.isFinite(rotor.rpm) && rotor.rpm >= config.minimumSafeRpm && rotor.rpm <= getRotorSafeMaximum(rotor),
     );
 
     if (allSafe) {
@@ -1070,11 +1092,12 @@
     if (rotor.warningState === "SAFE") return;
 
     const redline = rotor.warningState === "REDLINE";
+    const underspeed = rotor.warningState === "UNDERSPEED";
     context.save();
     context.globalAlpha = 0.2 + rotor.warningPulse * (redline ? 0.36 : 0.24);
     context.beginPath();
     context.arc(node.x, node.y, radius * (redline ? 1.15 : 1.12), 0, Math.PI * 2);
-    context.strokeStyle = redline ? "#ec7568" : "#e3ad5e";
+    context.strokeStyle = redline ? "#ec7568" : underspeed ? "#79b7cf" : "#e3ad5e";
     context.lineWidth = Math.max(2, radius * (redline ? 0.055 : 0.04));
     context.shadowColor = context.strokeStyle;
     context.shadowBlur = radius * (redline ? 0.2 : 0.12);
@@ -1307,9 +1330,15 @@
     const startAngle = Math.PI;
     const endAngle = Math.PI * 2;
     const rpmRange = rotor.redlineRpm - ROTOR_LIMITS.minimumRpm;
-    const warningProgress = (rotor.warningRpm - ROTOR_LIMITS.minimumRpm) / rpmRange;
+    const safeRpm = getRotorSafeMaximum(rotor);
+    const warningProgress = (getRotorWarningThreshold(rotor) - ROTOR_LIMITS.minimumRpm) / rpmRange;
     const warningStart = startAngle + (endAngle - startAngle) * warningProgress;
-    const safeProgress = (rotor.safeRpm - ROTOR_LIMITS.minimumRpm) / rpmRange;
+    const levelConfig = getActiveLevelConfig();
+    const minimumSafeRpm = Math.max(ROTOR_LIMITS.minimumRpm, levelConfig.minimumSafeRpm ?? ROTOR_LIMITS.minimumRpm);
+    const minimumWarningRpm = Math.max(minimumSafeRpm, levelConfig.minimumWarningRpm ?? minimumSafeRpm);
+    const minimumSafeStart = startAngle + (endAngle - startAngle) * ((minimumSafeRpm - ROTOR_LIMITS.minimumRpm) / rpmRange);
+    const minimumWarningStart = startAngle + (endAngle - startAngle) * ((minimumWarningRpm - ROTOR_LIMITS.minimumRpm) / rpmRange);
+    const safeProgress = (safeRpm - ROTOR_LIMITS.minimumRpm) / rpmRange;
     const safeStart = startAngle + (endAngle - startAngle) * safeProgress;
 
     context.save();
@@ -1320,7 +1349,17 @@
     context.lineWidth = Math.max(4, radius * 0.14);
     context.stroke();
     context.beginPath();
-    context.arc(centerX, centerY, gaugeRadius, startAngle, safeStart);
+    context.arc(centerX, centerY, gaugeRadius, startAngle, minimumSafeStart);
+    context.strokeStyle = "rgba(160, 91, 80, 0.92)";
+    context.lineWidth = Math.max(2, radius * 0.06);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, gaugeRadius, minimumSafeStart, minimumWarningStart);
+    context.strokeStyle = "rgba(121, 183, 207, 0.9)";
+    context.lineWidth = Math.max(2, radius * 0.06);
+    context.stroke();
+    context.beginPath();
+    context.arc(centerX, centerY, gaugeRadius, minimumWarningStart, safeStart);
     context.strokeStyle = "rgba(127, 157, 137, 0.9)";
     context.lineWidth = Math.max(2, radius * 0.06);
     context.stroke();
@@ -1364,12 +1403,16 @@
     context.beginPath();
     context.moveTo(centerX, centerY);
     context.lineTo(centerX + Math.cos(needleAngle) * gaugeRadius * 0.77, centerY + Math.sin(needleAngle) * gaugeRadius * 0.77);
-    context.strokeStyle = rotor.warningState === "REDLINE" ? "#ff8072" : rotor.warningState === "WARNING" ? "#f2bd69" : "#ead5ad";
+    context.strokeStyle = rotor.warningState === "REDLINE" ? "#ff8072"
+      : rotor.warningState === "WARNING" ? "#f2bd69"
+        : rotor.warningState === "UNDERSPEED" ? "#8fd0e6" : "#ead5ad";
     context.lineWidth = Math.max(1.3, radius * 0.025);
     context.stroke();
     context.beginPath();
     context.arc(centerX, centerY, Math.max(2, radius * 0.055), 0, Math.PI * 2);
-    context.fillStyle = rotor.warningState === "REDLINE" ? "#ec7568" : rotor.warningState === "WARNING" ? "#e3ad5e" : "#c7a86f";
+    context.fillStyle = rotor.warningState === "REDLINE" ? "#ec7568"
+      : rotor.warningState === "WARNING" ? "#e3ad5e"
+        : rotor.warningState === "UNDERSPEED" ? "#79b7cf" : "#c7a86f";
     context.fill();
 
     context.textAlign = "center";
@@ -1378,8 +1421,11 @@
     context.fillStyle = "rgba(235, 224, 206, 0.84)";
     context.fillText(`TACHOMETER ${node.index}`, centerX, centerY + gaugeRadius * 0.24);
     context.font = `700 ${Math.max(5, radius * 0.078)}px Consolas, monospace`;
-    context.fillStyle = rotor.warningState === "REDLINE" ? "#ff9184" : rotor.warningState === "WARNING" ? "#f2c274" : "#a9c2ae";
-    context.fillText(`${rotor.warningState}  ${rotor.dangerPercent}% DANGER`, centerX, centerY + gaugeRadius * 0.58);
+    const warningLabel = rotor.warningState === "UNDERSPEED" ? "LOW RPM" : rotor.warningState;
+    context.fillStyle = rotor.warningState === "REDLINE" ? "#ff9184"
+      : rotor.warningState === "WARNING" ? "#f2c274"
+        : rotor.warningState === "UNDERSPEED" ? "#9bd6e8" : "#a9c2ae";
+    context.fillText(`${warningLabel}  ${rotor.dangerPercent}% DANGER`, centerX, centerY + gaugeRadius * 0.58);
     context.font = `600 ${Math.max(5, radius * 0.073)}px Consolas, monospace`;
     context.fillStyle = "#d99a86";
     context.fillText("REDLINE", centerX + Math.cos(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15, centerY + Math.sin(startAngle + (endAngle - startAngle) * 0.88) * gaugeRadius * 1.15);
@@ -1575,7 +1621,7 @@
     const dampenerSuffix = `${dampenerCountdown} ${dampener.phaseRemaining.toFixed(1)}s`;
     context.fillText(`${dampenerLabel} / ${dampenerSuffix}`, width / 2, dampenerY);
     context.fillStyle = "#c6dcaa";
-    context.fillText(`SAFE HOLD ${run.objectiveProgress.toFixed(1)}/${LEVEL_TWO_CONFIG.objectiveSeconds}s  /  ${percent}%`, width / 2, panelY + (width < 420 ? 70 : 67));
+    context.fillText(`BAND ${LEVEL_TWO_CONFIG.minimumSafeRpm}-${LEVEL_TWO_ROTOR_CONFIG.safeRpm} / HOLD ${run.objectiveProgress.toFixed(1)}/${LEVEL_TWO_CONFIG.objectiveSeconds}s / ${percent}%`, width / 2, panelY + (width < 420 ? 70 : 67));
     context.fillStyle = "rgba(238, 227, 208, 0.9)";
     context.fillText(`TIME ${run.timeRemaining.toFixed(1)}s  /  SCORE ${Math.floor(run.score)}`, width / 2, panelY + panelHeight - 11);
     context.restore();
