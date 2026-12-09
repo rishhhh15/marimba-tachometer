@@ -6,6 +6,12 @@
   const stage = document.querySelector(".scene-frame");
   const status = document.getElementById("game-status");
   const statePanels = Array.from(document.querySelectorAll(".state-panel"));
+  const menuPanelCopy = statePanels.find((panel) => panel.dataset.gameState === "MENU")
+    ?.querySelector("p:nth-of-type(2)");
+  const instructionsPanel = statePanels.find((panel) => panel.dataset.gameState === "INSTRUCTIONS");
+  const instructionObjective = instructionsPanel?.querySelector("p:nth-of-type(2)");
+  const instructionControlKeys = instructionsPanel?.querySelectorAll(".control-list dd");
+  const instructionsNote = instructionsPanel?.querySelector(".planned-note");
   const playingPanelCopy = statePanels.find((panel) => panel.dataset.gameState === "PLAYING")
     ?.querySelector("p:nth-of-type(2)");
   const sceneIndexState = document.getElementById("scene-index-state");
@@ -40,7 +46,7 @@
   });
   const STATE_PRESENTATION = Object.freeze({
     MENU: Object.freeze({ label: "MENU READY", caption: "THE CONCERT HALL", detail: "NO SESSION ACTIVE", wash: "rgba(65, 43, 25, 0.08)" }),
-    INSTRUCTIONS: Object.freeze({ label: "OPERATING BRIEF", caption: "GOVERNANCE PROTOCOL", detail: "PLANNED CONTROLS", wash: "rgba(24, 38, 55, 0.18)" }),
+    INSTRUCTIONS: Object.freeze({ label: "OPERATING BRIEF", caption: "GOVERNANCE PROTOCOL", detail: "1 / 2 SELECT  ·  ARROWS TUNE", wash: "rgba(24, 38, 55, 0.18)" }),
     PLAYING: Object.freeze({ label: "SESSION ACTIVE", caption: "FOUNDATION SESSION", detail: "INDEPENDENT ROTOR PHYSICS", wash: "rgba(77, 54, 25, 0.16)" }),
     PAUSED: Object.freeze({ label: "SESSION HELD", caption: "PAUSED SESSION", detail: "STATE PRESERVED", wash: "rgba(5, 12, 22, 0.52)" }),
     VICTORY: Object.freeze({ label: "TEST PRESENTATION", caption: "VICTORY STATE", detail: "NO OBJECTIVE TRIGGER", wash: "rgba(19, 48, 36, 0.35)" }),
@@ -53,11 +59,29 @@
     ambientCycle: 0.22,
   });
   const ROTOR_LIMITS = Object.freeze({ minimumRpm: 120, redlineRpm: 1800, warningRpm: 1500 });
+  const PITCH_SETTINGS = Object.freeze({
+    minimumHz: 220,
+    maximumHz: 880,
+    defaultHz: 440,
+    semitoneStep: 1,
+    torqueResponse: 7,
+    malletResponse: 11,
+    feedbackDuration: 0.8,
+  });
   const ROTOR_CONFIG = Object.freeze([
     Object.freeze({ initialRpm: 540, driveTorque: 65, resistance: 0.07, inertia: 2.2 }),
     Object.freeze({ initialRpm: 1040, driveTorque: 50, resistance: 0.08, inertia: 1.9 }),
   ]);
-  const rotors = ROTOR_CONFIG.map((config) => ({ ...config, rpm: config.initialRpm }));
+  const rotors = ROTOR_CONFIG.map((config) => ({
+    ...config,
+    rpm: config.initialRpm,
+    pitchHz: PITCH_SETTINGS.defaultHz,
+    appliedPitchHz: PITCH_SETTINGS.defaultHz,
+    visualPitchHz: PITCH_SETTINGS.defaultHz,
+    pitchFeedbackDirection: 0,
+    pitchFeedbackRemaining: 0,
+  }));
+  let selectedRotorIndex = 0;
   let gameState = STATES.MENU;
   let sessionState = createFreshSessionState();
   const pressedKeys = new Set();
@@ -84,13 +108,34 @@
   function resetSession() {
     clearTransientInput();
     sessionState = createFreshSessionState();
-    rotors.forEach((rotor) => { rotor.rpm = rotor.initialRpm; });
+    rotors.forEach((rotor) => {
+      rotor.rpm = rotor.initialRpm;
+      rotor.pitchHz = PITCH_SETTINGS.defaultHz;
+      rotor.appliedPitchHz = PITCH_SETTINGS.defaultHz;
+      rotor.visualPitchHz = PITCH_SETTINGS.defaultHz;
+      rotor.pitchFeedbackDirection = 0;
+      rotor.pitchFeedbackRemaining = 0;
+    });
+    selectedRotorIndex = 0;
   }
 
   function updateStatePresentation() {
     const presentation = STATE_PRESENTATION[gameState];
+    if (menuPanelCopy) {
+      menuPanelCopy.textContent = "Tune each mallet pitch to change its flywheel's drive torque. Keep both independent speeds below their redlines.";
+    }
+    if (instructionObjective) {
+      instructionObjective.textContent = "Select a flywheel and change its mallet pitch. Higher pitches increase its drive torque; lower pitches reduce it.";
+    }
+    if (instructionControlKeys?.length >= 2) {
+      instructionControlKeys[0].textContent = "↑ / ↓ arrows";
+      instructionControlKeys[1].textContent = "1 / 2";
+    }
+    if (instructionsNote) {
+      instructionsNote.textContent = "Pitch controls are active in a session. Flywheel coupling, tide currents, and acoustic dampeners are reserved for later phases.";
+    }
     if (playingPanelCopy) {
-      playingPanelCopy.textContent = "Two independent flywheels respond to drive torque and friction. Coupling, pitch controls, and level-specific effects are reserved for later phases.";
+      playingPanelCopy.textContent = "Select either mallet and adjust its pitch to change that flywheel's drive torque. Coupled shaft effects and level-specific systems are reserved for later phases.";
     }
     statePanels.forEach((panel) => {
       panel.hidden = panel.dataset.gameState !== gameState;
@@ -103,7 +148,7 @@
 
     const stateMessages = {
       MENU: "Main menu. Start a session or review the planned controls.",
-      INSTRUCTIONS: "Instructions. The objective and planned controls are shown.",
+      INSTRUCTIONS: "Instructions. Select a flywheel with 1 or 2, then adjust its pitch with the Up or Down arrow keys.",
       PLAYING: "Session active. Independent flywheel speed simulation is running.",
       PAUSED: "Session paused. State is preserved until resumed.",
       VICTORY: "Development test victory presentation. No gameplay objective triggered this state.",
@@ -173,13 +218,13 @@
 
   // Independent rotor model: constant drive torque, viscous resistance, and inertia.
   // The analytical step avoids frame-rate-dependent integration drift.
-  function advanceRpm(rpm, config, deltaTime) {
+  function advanceRpm(rpm, config, deltaTime, driveTorqueOverride) {
     if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return clampRpm(rpm);
 
     const inertia = Math.max(0.001, config.inertia);
     const resistance = Math.max(0, config.resistance);
-    const driveTorque = Math.max(0, config.driveTorque);
+    const driveTorque = Math.max(0, driveTorqueOverride ?? config.driveTorque);
     let nextRpm;
 
     if (resistance > 0) {
@@ -205,8 +250,39 @@
 
   function updateRotorPhysics(deltaTime) {
     rotors.forEach((rotor) => {
-      rotor.rpm = advanceRpm(rotor.rpm, rotor, deltaTime);
+      const torqueBlend = 1 - Math.exp(-PITCH_SETTINGS.torqueResponse * deltaTime);
+      const malletBlend = 1 - Math.exp(-PITCH_SETTINGS.malletResponse * deltaTime);
+      rotor.appliedPitchHz += (rotor.pitchHz - rotor.appliedPitchHz) * torqueBlend;
+      rotor.visualPitchHz += (rotor.pitchHz - rotor.visualPitchHz) * malletBlend;
+      rotor.pitchFeedbackRemaining = Math.max(0, rotor.pitchFeedbackRemaining - deltaTime);
+      const driveTorque = rotor.driveTorque * (rotor.appliedPitchHz / PITCH_SETTINGS.defaultHz);
+      rotor.rpm = advanceRpm(rotor.rpm, rotor, deltaTime, driveTorque);
     });
+  }
+
+  function adjustRotorPitch(rotorIndex, direction) {
+    const rotor = rotors[rotorIndex];
+    if (!rotor || gameState !== STATES.PLAYING) return false;
+
+    const previousPitch = rotor.pitchHz;
+    const pitchMultiplier = 2 ** ((Math.sign(direction) * PITCH_SETTINGS.semitoneStep) / 12);
+    rotor.pitchHz = Math.min(
+      PITCH_SETTINGS.maximumHz,
+      Math.max(PITCH_SETTINGS.minimumHz, previousPitch * pitchMultiplier),
+    );
+    if (rotor.pitchHz === previousPitch) return false;
+
+    rotor.pitchFeedbackDirection = direction > 0 ? 1 : -1;
+    rotor.pitchFeedbackRemaining = PITCH_SETTINGS.feedbackDuration;
+    renderScene();
+    return true;
+  }
+
+  function selectRotor(rotorIndex) {
+    if (gameState !== STATES.PLAYING || !rotors[rotorIndex] || selectedRotorIndex === rotorIndex) return false;
+    selectedRotorIndex = rotorIndex;
+    renderScene();
+    return true;
   }
 
   // Scene rendering: amphitheater architecture and ambient light only.
@@ -350,10 +426,25 @@
       radius,
       centerY,
       nodes: [
-        { x: width * 0.29, y: centerY, label: "NODE 01", index: "01", rpm: rotors[0].rpm },
-        { x: width * 0.71, y: centerY, label: "NODE 02", index: "02", rpm: rotors[1].rpm },
+        { x: width * 0.29, y: centerY, label: "NODE 01", index: "01", ...rotors[0] },
+        { x: width * 0.71, y: centerY, label: "NODE 02", index: "02", ...rotors[1] },
       ],
     };
+  }
+
+  function drawSelectionHighlight(node, radius, index) {
+    const selected = index === selectedRotorIndex;
+    context.save();
+    context.beginPath();
+    context.arc(node.x, node.y, radius * 1.075, 0, Math.PI * 2);
+    context.strokeStyle = selected ? "rgba(231, 195, 128, 0.94)" : "rgba(143, 139, 132, 0.28)";
+    context.lineWidth = selected ? Math.max(2, radius * 0.035) : Math.max(1, radius * 0.014);
+    if (selected) {
+      context.shadowColor = "rgba(215, 174, 104, 0.52)";
+      context.shadowBlur = Math.max(4, radius * 0.16);
+    }
+    context.stroke();
+    context.restore();
   }
 
   function drawShaft(layout) {
@@ -602,21 +693,26 @@
   }
 
   function drawMalletAndPitch(node, radius, index) {
+    const rotor = rotors[index];
     const barY = node.y + radius * 1.43;
     const barWidth = radius * 1.12;
-    const malletX = node.x + (index === 0 ? -1 : 1) * radius * 0.58;
+    const railWidth = radius * 0.82;
+    const pitchProgress = (rotor.visualPitchHz - PITCH_SETTINGS.minimumHz) /
+      (PITCH_SETTINGS.maximumHz - PITCH_SETTINGS.minimumHz);
+    const malletX = node.x - railWidth / 2 + pitchProgress * railWidth;
     const malletTop = node.y - radius * 0.88;
     const malletBottom = node.y + radius * 0.52;
+    const selected = index === selectedRotorIndex;
 
     context.save();
     context.lineCap = "round";
-    context.strokeStyle = "rgba(11, 11, 15, 0.85)";
+    context.strokeStyle = selected ? "rgba(28, 22, 14, 0.95)" : "rgba(11, 11, 15, 0.85)";
     context.lineWidth = Math.max(4, radius * 0.085);
     context.beginPath();
     context.moveTo(malletX, malletTop);
     context.lineTo(malletX + radius * 0.1, malletBottom);
     context.stroke();
-    context.strokeStyle = "#aa9068";
+    context.strokeStyle = selected ? "#e0bd80" : "#aa9068";
     context.lineWidth = Math.max(1.5, radius * 0.026);
     context.beginPath();
     context.moveTo(malletX - radius * 0.06, malletTop);
@@ -630,7 +726,6 @@
     context.fillRect(node.x - barWidth * 0.37, barY + radius * 0.035, barWidth * 0.74, Math.max(1, radius * 0.018));
 
     const railY = barY + radius * 0.34;
-    const railWidth = radius * 0.82;
     context.strokeStyle = "rgba(177, 161, 139, 0.72)";
     context.lineWidth = Math.max(1.4, radius * 0.028);
     context.beginPath();
@@ -647,15 +742,21 @@
       context.stroke();
     }
     context.beginPath();
-    context.arc(node.x + (index === 0 ? -1 : 1) * railWidth * 0.12, railY, Math.max(2.5, radius * 0.06), 0, Math.PI * 2);
-    context.fillStyle = "#d0ac73";
+    context.arc(malletX, railY, Math.max(2.5, radius * 0.06), 0, Math.PI * 2);
+    context.fillStyle = selected ? "#f0cf91" : "#a38b68";
     context.fill();
 
     context.textAlign = "center";
     context.textBaseline = "top";
     context.font = `600 ${Math.max(5, radius * 0.07)}px Consolas, monospace`;
-    context.fillStyle = "rgba(226, 212, 189, 0.68)";
-    context.fillText(`PITCH ${index === 0 ? "I" : "II"}`, node.x, railY + radius * 0.13);
+    context.fillStyle = selected ? "rgba(247, 222, 178, 0.96)" : "rgba(226, 212, 189, 0.72)";
+    context.fillText(`PITCH ${index === 0 ? "I" : "II"}  ${Math.round(rotor.pitchHz)} HZ`, node.x, railY + radius * 0.13);
+    if (rotor.pitchFeedbackRemaining > 0) {
+      context.globalAlpha = Math.min(1, rotor.pitchFeedbackRemaining / 0.2);
+      context.textBaseline = "bottom";
+      context.fillStyle = rotor.pitchFeedbackDirection > 0 ? "#c5dfa5" : "#e1aa93";
+      context.fillText(rotor.pitchFeedbackDirection > 0 ? "PITCH RAISED  ↑" : "PITCH LOWERED  ↓", node.x, railY - radius * 0.12);
+    }
     context.restore();
   }
 
@@ -663,6 +764,7 @@
     const layout = getMachineLayout(width, height);
     drawShaft(layout);
     layout.nodes.forEach((node, index) => {
+      drawSelectionHighlight(node, layout.radius, index);
       drawTachometer(node, layout.radius, index);
       drawFlywheel(node, layout.radius, flywheelAngles[index]);
       drawRpmReadout(node, layout.radius);
@@ -672,7 +774,7 @@
       context.textBaseline = "middle";
       context.font = `600 ${Math.max(6, layout.radius * 0.105)}px Consolas, monospace`;
       context.fillStyle = "rgba(235, 224, 206, 0.82)";
-      context.fillText(node.label, node.x, node.y + layout.radius * 1.94);
+      context.fillText(index === selectedRotorIndex ? `${node.label}  /  SELECTED` : node.label, node.x, node.y + layout.radius * 1.94);
       context.restore();
     });
   }
@@ -751,7 +853,21 @@
   window.addEventListener("resize", resizeCanvas);
   window.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
-    if (gameState === STATES.PLAYING && !event.repeat) pressedKeys.add(event.code);
+    const code = event.code || event.key;
+    const selectedIndex = key === "1" ? 0 : key === "2" ? 1 : -1;
+    const pitchDirection = event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
+    const isPitchAction = selectedIndex >= 0 || pitchDirection !== 0;
+
+    if (gameState === STATES.PLAYING && isPitchAction) {
+      event.preventDefault();
+      if (event.repeat || pressedKeys.has(code)) return;
+      pressedKeys.add(code);
+      if (selectedIndex >= 0) selectRotor(selectedIndex);
+      else adjustRotorPitch(selectedRotorIndex, pitchDirection);
+      return;
+    }
+
+    if (gameState === STATES.PLAYING && !event.repeat) pressedKeys.add(code);
     const isPauseKey = event.key === "Escape" || event.code === "Space" || key === "p";
     const isRestartKey = key === "r";
     const shouldHandle = (gameState === STATES.PLAYING || gameState === STATES.PAUSED) && isPauseKey ||
@@ -768,7 +884,7 @@
     else if ((gameState === STATES.VICTORY || gameState === STATES.DEFEAT) && isRestartKey) transitionTo(STATES.PLAYING);
     else if ((gameState === STATES.VICTORY || gameState === STATES.DEFEAT) && event.key === "Escape") transitionTo(STATES.MENU);
   });
-  window.addEventListener("keyup", (event) => pressedKeys.delete(event.code));
+  window.addEventListener("keyup", (event) => pressedKeys.delete(event.code || event.key));
   window.addEventListener("blur", clearTransientInput);
   window.addEventListener("pointerup", () => { pointerIsDown = false; });
   window.addEventListener("pointercancel", () => { pointerIsDown = false; });
