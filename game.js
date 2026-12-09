@@ -92,7 +92,23 @@
     completionBonus: 500,
     criticalFailureRpm: 1500,
   });
-  const rotors = ROTOR_CONFIG.map((config) => ({
+  const LEVEL_TWO_ROTOR_CONFIG = Object.freeze({
+    initialRpm: 760,
+    driveTorque: 52,
+    resistance: 0.078,
+    inertia: 2.0,
+    safeRpm: 1100,
+    warningRpm: 1380,
+    redlineRpm: 1800,
+  });
+  const LEVEL_TWO_CONFIG = Object.freeze({
+    countdownSeconds: 75,
+    objectiveSeconds: 30,
+    safeScorePerSecond: 18,
+    completionBonus: 1000,
+    criticalFailureRpm: 1500,
+  });
+  const rotors = [...ROTOR_CONFIG, LEVEL_TWO_ROTOR_CONFIG].map((config) => ({
     ...config,
     rpm: config.initialRpm,
     pitchHz: PITCH_SETTINGS.defaultHz,
@@ -106,7 +122,9 @@
     warningPulse: 0,
   }));
   let selectedRotorIndex = 0;
-  const couplingState = { relativeTwist: 0, torque: 0, speedDifference: 0 };
+  const couplingState = {
+    links: Array.from({ length: 2 }, () => ({ relativeTwist: 0, torque: 0, speedDifference: 0 })),
+  };
   let gameState = STATES.MENU;
   let selectedLevel = 1;
   let sessionState = createFreshSessionState();
@@ -116,7 +134,7 @@
   let sceneHeight = 0;
   let devicePixelRatio = 1;
   let ambientTime = 0;
-  const flywheelAngles = [0, Math.PI / 8];
+  const flywheelAngles = [0, Math.PI / 8, Math.PI / 4];
   let previousTimestamp = null;
   let animationFrameId = null;
   let pageVisible = document.visibilityState !== "hidden";
@@ -125,13 +143,25 @@
     return {
       level: selectedLevel,
       tide: { direction: "EBB", phaseElapsed: 0, torque: 0 },
-      levelOne: {
-        timeRemaining: LEVEL_ONE_CONFIG.countdownSeconds,
-        objectiveProgress: 0,
-        score: 0,
-        result: null,
-      },
+      levelOne: createLevelRun(LEVEL_ONE_CONFIG),
+      levelTwo: createLevelRun(LEVEL_TWO_CONFIG),
     };
+  }
+
+  function createLevelRun(config) {
+    return { timeRemaining: config.countdownSeconds, objectiveProgress: 0, score: 0, result: null };
+  }
+
+  function getActiveRotors() {
+    return sessionState.level === 2 ? rotors : rotors.slice(0, 2);
+  }
+
+  function getActiveLevelConfig() {
+    return sessionState.level === 2 ? LEVEL_TWO_CONFIG : LEVEL_ONE_CONFIG;
+  }
+
+  function getActiveLevelRun() {
+    return sessionState.level === 2 ? sessionState.levelTwo : sessionState.levelOne;
   }
 
   function clearTransientInput() {
@@ -164,42 +194,50 @@
       rotor.warningPulse = 0;
     });
     selectedRotorIndex = 0;
-    couplingState.relativeTwist = 0;
-    couplingState.torque = 0;
-    couplingState.speedDifference = 0;
+    couplingState.links.forEach((link) => {
+      link.relativeTwist = 0;
+      link.torque = 0;
+      link.speedDifference = 0;
+    });
+    if (sessionState.level === 2) flywheelAngles[2] = Math.PI / 4;
   }
 
   function updateStatePresentation() {
     const presentation = STATE_PRESENTATION[gameState];
     if (menuPanelCopy) {
-      menuPanelCopy.textContent = `Level ${selectedLevel} selected. Tune each mallet pitch to change its flywheel's drive torque and keep both speeds below their redlines${selectedLevel === 2 ? "; alternating ebb and flood currents affect both rotors" : ""}. Press 1 or 2 to choose a level.`;
+      menuPanelCopy.textContent = selectedLevel === 2
+        ? "Level 2 selected: govern three coupled flywheels through alternating ebb and flood currents. Press 1 or 2 to choose a level."
+        : "Level 1 selected: govern two coupled flywheels and keep both in their safe speed bands. Press 1 or 2 to choose a level.";
     }
     if (instructionObjective) {
-      instructionObjective.textContent = "Select a flywheel and change its mallet pitch. Higher pitches increase its drive torque; lower pitches reduce it.";
+      instructionObjective.textContent = selectedLevel === 2
+        ? `Level 2: govern three coupled flywheels, keep all three in their safe RPM bands for ${LEVEL_TWO_CONFIG.objectiveSeconds} seconds, and respond to the reversing tide.`
+        : `Level 1: keep both coupled flywheels in their safe RPM bands for ${LEVEL_ONE_CONFIG.objectiveSeconds} seconds. Adjust pitch to change drive torque.`;
     }
     if (instructionControlKeys?.length >= 2) {
       instructionControlKeys[0].textContent = "↑ / ↓ arrows";
-      instructionControlKeys[1].textContent = "1 / 2";
+      instructionControlKeys[1].textContent = selectedLevel === 2 ? "1 / 2 / 3" : "1 / 2";
     }
     if (instructionsNote) {
       instructionsNote.textContent = "Pitch controls and shaft coupling are active. Level 2 adds alternating ebb and flood currents; acoustic dampeners are reserved for a later phase.";
     }
     if (playingPanelCopy) {
       playingPanelCopy.textContent = sessionState.level === 2
-        ? "Level 2 current alternates between ebb and flood, applying smooth torque to both coupled flywheels. Adjust each mallet pitch to govern their speeds."
+        ? `Level 2 objective: hold all three nodes in their safe RPM bands for ${LEVEL_TWO_CONFIG.objectiveSeconds} continuous seconds. Govern all three pitches through the ebb/flood current before the ${LEVEL_TWO_CONFIG.countdownSeconds}-second timer expires.`
         : `Level 1 objective: keep both flywheels in their safe RPM bands for ${LEVEL_ONE_CONFIG.objectiveSeconds} continuous seconds before the ${LEVEL_ONE_CONFIG.countdownSeconds}-second timer expires. Tide and dampeners are inactive.`;
     }
     statePanels.forEach((panel) => {
       panel.hidden = panel.dataset.gameState !== gameState;
     });
     sceneIndexState.textContent = `/ ${gameState}`;
-    const levelOneResult = sessionState.levelOne.result;
-    const hasLevelOneResult = sessionState.level === 1 && levelOneResult;
-    sceneStateLabel.textContent = hasLevelOneResult && gameState === STATES.VICTORY ? "RELAY COMPLETE"
-      : hasLevelOneResult && gameState === STATES.DEFEAT ? "RELAY FAILED" : presentation.label;
-    sceneCaptionTitle.textContent = hasLevelOneResult && gameState === STATES.VICTORY ? "LEVEL 1 VICTORY"
-      : hasLevelOneResult && gameState === STATES.DEFEAT ? "LEVEL 1 DEFEAT" : presentation.caption;
-    sceneCaptionDetail.textContent = hasLevelOneResult ? `FINAL SCORE ${Math.floor(levelOneResult.score)}` : presentation.detail;
+    const activeRun = getActiveLevelRun();
+    const activeResult = activeRun.result;
+    const hasLevelResult = Boolean(activeResult);
+    sceneStateLabel.textContent = hasLevelResult && gameState === STATES.VICTORY ? "RELAY COMPLETE"
+      : hasLevelResult && gameState === STATES.DEFEAT ? "RELAY FAILED" : presentation.label;
+    sceneCaptionTitle.textContent = hasLevelResult && gameState === STATES.VICTORY ? `LEVEL ${sessionState.level} VICTORY`
+      : hasLevelResult && gameState === STATES.DEFEAT ? `LEVEL ${sessionState.level} DEFEAT` : presentation.caption;
+    sceneCaptionDetail.textContent = hasLevelResult ? `FINAL SCORE ${Math.floor(activeResult.score)}` : presentation.detail;
     const levelDescription = gameState === STATES.MENU
       ? ` Level ${selectedLevel} selected.`
       : ` Level ${sessionState.level}${sessionState.level === 2 ? `, ${sessionState.tide.direction} current with ${Math.max(0, getTidePhaseDuration(sessionState.tide.direction) - sessionState.tide.phaseElapsed).toFixed(1)} seconds until reversal.` : ", tide current inactive."}`;
@@ -207,28 +245,30 @@
 
     const stateMessages = {
       MENU: `Main menu. Level ${selectedLevel} selected. Press 1 or 2 to choose, then start a session.`,
-      INSTRUCTIONS: "Instructions. Select a flywheel with 1 or 2, then adjust its pitch with the Up or Down arrow keys.",
+      INSTRUCTIONS: selectedLevel === 2
+        ? "Instructions. Select a flywheel with 1, 2 or 3, then adjust its pitch with the Up or Down arrow keys."
+        : "Instructions. Select a flywheel with 1 or 2, then adjust its pitch with the Up or Down arrow keys.",
       PLAYING: sessionState.level === 2
-        ? "Level 2 active. Alternating ebb and flood currents are applying smooth torque to both rotors."
+        ? "Level 2 active. Three coupled nodes respond independently to pitch controls and alternating ebb/flood currents."
         : "Level 1 active. Tide current is inactive; the shaft transfers torque between both rotors.",
       PAUSED: "Session paused. State is preserved until resumed.",
-      VICTORY: hasLevelOneResult ? `Level 1 relay complete. ${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+      VICTORY: hasLevelResult ? `Level ${sessionState.level} complete. ${activeResult.message} Final score: ${Math.floor(activeResult.score)}.`
         : "Development test victory presentation. No gameplay objective triggered this state.",
-      DEFEAT: hasLevelOneResult ? `Level 1 relay failed. ${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+      DEFEAT: hasLevelResult ? `Level ${sessionState.level} failed. ${activeResult.message} Final score: ${Math.floor(activeResult.score)}.`
         : "Development test defeat presentation. No gameplay failure triggered this state.",
     };
     status.textContent = stateMessages[gameState];
 
     if (victoryPanelTitle && victoryPanelCopy) {
-      victoryPanelTitle.textContent = hasLevelOneResult ? "Relay stabilized." : "Victory presentation.";
-      victoryPanelCopy.textContent = hasLevelOneResult
-        ? `${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+      victoryPanelTitle.textContent = hasLevelResult ? `Level ${sessionState.level} relay stabilized.` : "Victory presentation.";
+      victoryPanelCopy.textContent = hasLevelResult
+        ? `${activeResult.message} Final score: ${Math.floor(activeResult.score)}.`
         : "No victory objective is active yet. This screen is reserved for controlled development and test transitions.";
     }
     if (defeatPanelTitle && defeatPanelCopy) {
-      defeatPanelTitle.textContent = hasLevelOneResult ? "Relay lost." : "Defeat presentation.";
-      defeatPanelCopy.textContent = hasLevelOneResult
-        ? `${levelOneResult.message} Final score: ${Math.floor(levelOneResult.score)}.`
+      defeatPanelTitle.textContent = hasLevelResult ? `Level ${sessionState.level} relay lost.` : "Defeat presentation.";
+      defeatPanelCopy.textContent = hasLevelResult
+        ? `${activeResult.message} Final score: ${Math.floor(activeResult.score)}.`
         : "No defeat trigger is active yet. Failure conditions will be added with the machine simulation.";
     }
   }
@@ -292,11 +332,6 @@
     if (changed) renderScene();
   }
 
-  function clampRpm(rpm) {
-    if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
-    return Math.min(ROTOR_LIMITS.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rpm));
-  }
-
   function clampRotorRpm(rpm, rotor) {
     if (!Number.isFinite(rpm)) return ROTOR_LIMITS.minimumRpm;
     return Math.min(rotor.redlineRpm, Math.max(ROTOR_LIMITS.minimumRpm, rpm));
@@ -339,35 +374,51 @@
     return Number.isFinite(tide.torque) ? tide.torque : 0;
   }
 
-  function evaluateCoupledDerivative(state, driveTorqueLeft, driveTorqueRight, tideTorque = 0) {
-    const leftRpm = clampRpm(state[0]);
-    const rightRpm = clampRpm(state[1]);
-    const relativeTwist = Number.isFinite(state[2]) ? state[2] : 0;
-    const couplingTorque = calculateCouplingTorque(leftRpm, rightRpm, relativeTwist);
-    return [
-      ((Number.isFinite(driveTorqueLeft) ? driveTorqueLeft : 0) + (Number.isFinite(tideTorque) ? tideTorque : 0) - rotors[0].resistance * leftRpm + couplingTorque) / rotors[0].inertia,
-      ((Number.isFinite(driveTorqueRight) ? driveTorqueRight : 0) + (Number.isFinite(tideTorque) ? tideTorque : 0) - rotors[1].resistance * rightRpm - couplingTorque) / rotors[1].inertia,
-      rightRpm - leftRpm,
-    ];
+  function evaluateCoupledDerivative(state, driveTorques, activeRotors, tideTorque = 0) {
+    const rotorCount = activeRotors.length;
+    const rpms = activeRotors.map((rotor, index) => clampRotorRpm(state[index], rotor));
+    const torques = activeRotors.map((rotor, index) =>
+      (Number.isFinite(driveTorques[index]) ? driveTorques[index] : 0) +
+      (Number.isFinite(tideTorque) ? tideTorque : 0) - rotor.resistance * rpms[index],
+    );
+    const linkTorques = [];
+
+    for (let index = 0; index < rotorCount - 1; index += 1) {
+      const relativeTwist = Number.isFinite(state[rotorCount + index]) ? state[rotorCount + index] : 0;
+      const torque = calculateCouplingTorque(rpms[index], rpms[index + 1], relativeTwist);
+      linkTorques.push(torque);
+      torques[index] += torque;
+      torques[index + 1] -= torque;
+    }
+
+    const rpmDerivatives = torques.map((torque, index) => torque / activeRotors[index].inertia);
+    const twistDerivatives = linkTorques.map((_, index) => rpms[index + 1] - rpms[index]);
+    return [...rpmDerivatives, ...twistDerivatives];
   }
 
   function addScaledDerivative(state, derivative, scale) {
     return state.map((value, index) => value + derivative[index] * scale);
   }
 
-  // RK4 integrates the two-rotor/shaft system together so internal torque is paired exactly.
-  function integrateCoupledStep(state, deltaTime, driveTorqueLeft, driveTorqueRight, tideTorque = 0) {
-    const safeState = [clampRpm(state[0]), clampRpm(state[1]), Number.isFinite(state[2]) ? state[2] : 0];
+  // RK4 integrates every active rotor and adjacent shaft link as one coupled system.
+  function integrateCoupledStep(state, deltaTime, driveTorques, activeRotors, tideTorque = 0) {
+    const rotorCount = activeRotors.length;
+    const safeState = [
+      ...activeRotors.map((rotor, index) => clampRotorRpm(state[index], rotor)),
+      ...state.slice(rotorCount).map((twist) => Number.isFinite(twist) ? twist : 0),
+    ];
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return safeState;
-    const safeDriveLeft = Number.isFinite(driveTorqueLeft) ? driveTorqueLeft : 0;
-    const safeDriveRight = Number.isFinite(driveTorqueRight) ? driveTorqueRight : 0;
+    const safeDriveTorques = activeRotors.map((_, index) => Number.isFinite(driveTorques[index]) ? driveTorques[index] : 0);
     const safeTideTorque = Number.isFinite(tideTorque) ? tideTorque : 0;
-    const k1 = evaluateCoupledDerivative(safeState, safeDriveLeft, safeDriveRight, safeTideTorque);
-    const k2 = evaluateCoupledDerivative(addScaledDerivative(safeState, k1, deltaTime / 2), safeDriveLeft, safeDriveRight, safeTideTorque);
-    const k3 = evaluateCoupledDerivative(addScaledDerivative(safeState, k2, deltaTime / 2), safeDriveLeft, safeDriveRight, safeTideTorque);
-    const k4 = evaluateCoupledDerivative(addScaledDerivative(safeState, k3, deltaTime), safeDriveLeft, safeDriveRight, safeTideTorque);
+    const k1 = evaluateCoupledDerivative(safeState, safeDriveTorques, activeRotors, safeTideTorque);
+    const k2 = evaluateCoupledDerivative(addScaledDerivative(safeState, k1, deltaTime / 2), safeDriveTorques, activeRotors, safeTideTorque);
+    const k3 = evaluateCoupledDerivative(addScaledDerivative(safeState, k2, deltaTime / 2), safeDriveTorques, activeRotors, safeTideTorque);
+    const k4 = evaluateCoupledDerivative(addScaledDerivative(safeState, k3, deltaTime), safeDriveTorques, activeRotors, safeTideTorque);
     const result = safeState.map((value, index) => value + (deltaTime / 6) * (k1[index] + 2 * k2[index] + 2 * k3[index] + k4[index]));
-    return [clampRpm(result[0]), clampRpm(result[1]), Number.isFinite(result[2]) ? result[2] : 0];
+    return [
+      ...activeRotors.map((rotor, index) => clampRotorRpm(result[index], rotor)),
+      ...result.slice(rotorCount).map((twist) => Number.isFinite(twist) ? twist : 0),
+    ];
   }
 
   function getRpmGaugeProgress(rpm, rotor) {
@@ -378,7 +429,7 @@
   function updateRotorWarnings(deltaTime) {
     if (gameState !== STATES.PLAYING || deltaTime <= 0) return;
 
-    rotors.forEach((rotor) => {
+    getActiveRotors().forEach((rotor) => {
       const danger = getRotorDanger(rotor.rpm, rotor);
       rotor.warningState = danger.state;
       rotor.dangerPercent = danger.dangerPercent;
@@ -396,12 +447,15 @@
 
   function updateRotorPhysics(deltaTime) {
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return;
+    const activeRotors = getActiveRotors();
+    const activeLinks = couplingState.links.slice(0, activeRotors.length - 1);
+    const levelConfig = getActiveLevelConfig();
     const stepCount = Math.max(1, Math.ceil(deltaTime / COUPLING_CONFIG.maximumStep));
     const stepTime = deltaTime / stepCount;
     let criticalFailureRotorIndex = -1;
 
     for (let step = 0; step < stepCount; step += 1) {
-      rotors.forEach((rotor) => {
+      activeRotors.forEach((rotor) => {
         const torqueBlend = 1 - Math.exp(-PITCH_SETTINGS.torqueResponse * stepTime);
         const malletBlend = 1 - Math.exp(-PITCH_SETTINGS.malletResponse * stepTime);
         rotor.appliedPitchHz += (rotor.pitchHz - rotor.appliedPitchHz) * torqueBlend;
@@ -409,71 +463,79 @@
         rotor.pitchFeedbackRemaining = Math.max(0, rotor.pitchFeedbackRemaining - stepTime);
       });
 
-      const state = [rotors[0].rpm, rotors[1].rpm, couplingState.relativeTwist];
-      const driveTorqueLeft = rotors[0].driveTorque * (rotors[0].appliedPitchHz / PITCH_SETTINGS.defaultHz);
-      const driveTorqueRight = rotors[1].driveTorque * (rotors[1].appliedPitchHz / PITCH_SETTINGS.defaultHz);
+      const state = [
+        ...activeRotors.map((rotor) => rotor.rpm),
+        ...activeLinks.map((link) => link.relativeTwist),
+      ];
+      const driveTorques = activeRotors.map((rotor) => rotor.driveTorque * (rotor.appliedPitchHz / PITCH_SETTINGS.defaultHz));
       const tideTorque = updateTideCurrent(stepTime);
-      const next = integrateCoupledStep(state, stepTime, driveTorqueLeft, driveTorqueRight, tideTorque);
-      rotors[0].rpm = clampRotorRpm(next[0], rotors[0]);
-      rotors[1].rpm = clampRotorRpm(next[1], rotors[1]);
-      couplingState.relativeTwist = Number.isFinite(next[2]) ? next[2] : 0;
-      if (sessionState.level === 1) {
-        criticalFailureRotorIndex = rotors.findIndex((rotor) => rotor.rpm >= LEVEL_ONE_CONFIG.criticalFailureRpm);
-        if (criticalFailureRotorIndex >= 0) break;
-      }
+      const next = integrateCoupledStep(state, stepTime, driveTorques, activeRotors, tideTorque);
+      activeRotors.forEach((rotor, index) => { rotor.rpm = clampRotorRpm(next[index], rotor); });
+      activeLinks.forEach((link, index) => { link.relativeTwist = next[activeRotors.length + index]; });
+      criticalFailureRotorIndex = activeRotors.findIndex((rotor) => rotor.rpm >= levelConfig.criticalFailureRpm);
+      if (criticalFailureRotorIndex >= 0) break;
     }
 
-    couplingState.speedDifference = rotors[1].rpm - rotors[0].rpm;
-    couplingState.torque = calculateCouplingTorque(rotors[0].rpm, rotors[1].rpm, couplingState.relativeTwist);
+    activeLinks.forEach((link, index) => {
+      link.speedDifference = activeRotors[index + 1].rpm - activeRotors[index].rpm;
+      link.torque = calculateCouplingTorque(activeRotors[index].rpm, activeRotors[index + 1].rpm, link.relativeTwist);
+    });
     updateRotorWarnings(deltaTime);
     if (criticalFailureRotorIndex >= 0) {
-      finishLevelOne("DEFEAT", `Flywheel ${criticalFailureRotorIndex + 1} reached the critical limit of ${LEVEL_ONE_CONFIG.criticalFailureRpm} RPM.`);
+      finishCurrentLevel("DEFEAT", `Node ${criticalFailureRotorIndex + 1} reached the critical limit of ${levelConfig.criticalFailureRpm} RPM.`);
     }
   }
 
-  function finishLevelOne(outcome, message) {
-    const run = sessionState.levelOne;
+  function finishCurrentLevel(outcome, message) {
+    const run = getActiveLevelRun();
     if (run.result) return;
     run.result = { outcome, message, score: run.score };
     transitionTo(outcome === "VICTORY" ? STATES.VICTORY : STATES.DEFEAT);
   }
 
-  function updateLevelOne(deltaTime) {
-    if (sessionState.level !== 1 || gameState !== STATES.PLAYING || !Number.isFinite(deltaTime) || deltaTime <= 0) return;
-    const run = sessionState.levelOne;
+  function updateLevelObjective(deltaTime, level) {
+    if (sessionState.level !== level || gameState !== STATES.PLAYING || !Number.isFinite(deltaTime) || deltaTime <= 0) return;
+    const config = level === 2 ? LEVEL_TWO_CONFIG : LEVEL_ONE_CONFIG;
+    const activeRotors = getActiveRotors();
+    const run = getActiveLevelRun();
     if (run.result) return;
 
-    const failedRotorIndex = rotors.findIndex((rotor) => rotor.rpm >= LEVEL_ONE_CONFIG.criticalFailureRpm);
+    const failedRotorIndex = activeRotors.findIndex((rotor) => rotor.rpm >= config.criticalFailureRpm);
     if (failedRotorIndex >= 0) {
-      finishLevelOne("DEFEAT", `Flywheel ${failedRotorIndex + 1} reached the critical limit of ${LEVEL_ONE_CONFIG.criticalFailureRpm} RPM.`);
+      finishCurrentLevel("DEFEAT", `Node ${failedRotorIndex + 1} reached the critical limit of ${config.criticalFailureRpm} RPM.`);
       return;
     }
 
     const activeTime = Math.min(deltaTime, run.timeRemaining);
     run.timeRemaining = Math.max(0, run.timeRemaining - activeTime);
     if (run.timeRemaining <= 1e-6) run.timeRemaining = 0;
-    const bothSafe = rotors.every((rotor) =>
+    const allSafe = activeRotors.every((rotor) =>
       Number.isFinite(rotor.rpm) && rotor.rpm >= ROTOR_LIMITS.minimumRpm && rotor.rpm <= rotor.safeRpm,
     );
 
-    if (bothSafe) {
-      run.objectiveProgress = Math.min(LEVEL_ONE_CONFIG.objectiveSeconds, run.objectiveProgress + activeTime);
-      run.score += LEVEL_ONE_CONFIG.safeScorePerSecond * activeTime;
+    if (allSafe) {
+      run.objectiveProgress = Math.min(config.objectiveSeconds, run.objectiveProgress + activeTime);
+      run.score += config.safeScorePerSecond * activeTime;
     } else {
       run.objectiveProgress = 0;
     }
 
-    if (run.objectiveProgress >= LEVEL_ONE_CONFIG.objectiveSeconds - 1e-6) {
-      run.objectiveProgress = LEVEL_ONE_CONFIG.objectiveSeconds;
-      run.score = Math.round(run.score + LEVEL_ONE_CONFIG.completionBonus);
-      finishLevelOne("VICTORY", "Both flywheels stayed in their safe RPM bands long enough to stabilize the relay.");
+    if (run.objectiveProgress >= config.objectiveSeconds - 1e-6) {
+      run.objectiveProgress = config.objectiveSeconds;
+      run.score = Math.round(run.score + config.completionBonus);
+      finishCurrentLevel("VICTORY", level === 2
+        ? "All three flywheels stayed in their safe RPM bands long enough to complete the relay."
+        : "Both flywheels stayed in their safe RPM bands long enough to stabilize the relay.");
     } else if (run.timeRemaining <= 0) {
-      finishLevelOne("DEFEAT", "The countdown expired before the relay was stabilized.");
+      finishCurrentLevel("DEFEAT", `The Level ${level} countdown expired before the relay was stabilized.`);
     }
   }
 
+  function updateLevelOne(deltaTime) { updateLevelObjective(deltaTime, 1); }
+  function updateLevelTwo(deltaTime) { updateLevelObjective(deltaTime, 2); }
+
   function adjustRotorPitch(rotorIndex, direction) {
-    const rotor = rotors[rotorIndex];
+    const rotor = getActiveRotors()[rotorIndex];
     if (!rotor || gameState !== STATES.PLAYING) return false;
 
     const previousPitch = rotor.pitchHz;
@@ -491,7 +553,7 @@
   }
 
   function selectRotor(rotorIndex) {
-    if (gameState !== STATES.PLAYING || !rotors[rotorIndex] || selectedRotorIndex === rotorIndex) return false;
+    if (gameState !== STATES.PLAYING || !getActiveRotors()[rotorIndex] || selectedRotorIndex === rotorIndex) return false;
     selectedRotorIndex = rotorIndex;
     renderScene();
     return true;
@@ -630,17 +692,24 @@
     context.fillRect(0, 0, width, height);
   }
 
-  // Responsive two-node layout backed by the live rotor physics state.
+  // Level 1 keeps its original two-node framing; Level 2 spreads three nodes across the same Canvas.
   function getMachineLayout(width, height) {
-    const radius = Math.max(18, Math.min(width * 0.145, height * 0.18));
+    const activeRotors = getActiveRotors();
+    const isThreeNode = activeRotors.length === 3;
+    const radius = isThreeNode
+      ? Math.max(15, Math.min(width * 0.095, height * 0.16))
+      : Math.max(18, Math.min(width * 0.145, height * 0.18));
     const centerY = height * 0.59;
+    const nodeFractions = isThreeNode ? [0.17, 0.5, 0.83] : [0.29, 0.71];
     return {
       radius,
       centerY,
-      nodes: [
-        { x: width * 0.29, y: centerY, label: "NODE 01", index: "01", ...rotors[0] },
-        { x: width * 0.71, y: centerY, label: "NODE 02", index: "02", ...rotors[1] },
-      ],
+      nodes: activeRotors.map((rotor, index) => ({
+        x: width * nodeFractions[index], y: centerY,
+        label: `NODE ${String(index + 1).padStart(2, "0")}`,
+        index: String(index + 1).padStart(2, "0"),
+        ...rotor,
+      })),
     };
   }
 
@@ -677,7 +746,6 @@
   }
 
   function drawShaft(layout) {
-    const [left, right] = layout.nodes;
     const shaftY = layout.centerY;
     const halfWidth = Math.max(5, layout.radius * 0.105);
     const gradient = context.createLinearGradient(0, shaftY - halfWidth, 0, shaftY + halfWidth);
@@ -687,52 +755,56 @@
     gradient.addColorStop(0.76, "#302d34");
     gradient.addColorStop(1, "#111218");
 
-    context.save();
-    context.shadowColor = "rgba(0, 0, 0, 0.7)";
-    context.shadowBlur = layout.radius * 0.2;
-    context.fillStyle = gradient;
-    context.fillRect(left.x, shaftY - halfWidth, right.x - left.x, halfWidth * 2);
-    context.shadowBlur = 0;
-    context.strokeStyle = "rgba(235, 213, 177, 0.34)";
-    context.lineWidth = 1;
-    context.beginPath();
-    context.moveTo(left.x + layout.radius * 0.45, shaftY - halfWidth * 0.48);
-    context.lineTo(right.x - layout.radius * 0.45, shaftY - halfWidth * 0.48);
-    context.stroke();
-
-    const transferActivity = Math.min(1, Math.abs(couplingState.torque) / 70);
-    if (transferActivity > 0.002) {
-      const transferDirection = Math.sign(couplingState.torque);
-      const progress = (ambientTime % 0.9) / 0.9;
-      const shaftStart = left.x + layout.radius * 0.65;
-      const shaftEnd = right.x - layout.radius * 0.65;
-      const transferX = transferDirection > 0
-        ? shaftEnd - (shaftEnd - shaftStart) * progress
-        : shaftStart + (shaftEnd - shaftStart) * progress;
-      context.globalAlpha = 0.2 + transferActivity * 0.55;
-      context.strokeStyle = transferDirection > 0 ? "#e2c48c" : "#b2c5d0";
-      context.lineWidth = Math.max(1, layout.radius * 0.018);
-      context.beginPath();
-      context.moveTo(shaftStart, shaftY);
-      context.lineTo(shaftEnd, shaftY);
-      context.stroke();
-      context.beginPath();
-      context.arc(transferX, shaftY, Math.max(2, layout.radius * (0.035 + transferActivity * 0.025)), 0, Math.PI * 2);
-      context.fillStyle = transferDirection > 0 ? "#f0d29a" : "#c5d9e2";
-      context.shadowColor = context.fillStyle;
-      context.shadowBlur = layout.radius * 0.12 * transferActivity;
-      context.fill();
+    layout.nodes.slice(0, -1).forEach((left, index) => {
+      const right = layout.nodes[index + 1];
+      const link = couplingState.links[index];
+      const segmentLength = right.x - left.x;
+      const shaftStart = left.x + layout.radius * 0.45;
+      const shaftEnd = right.x - layout.radius * 0.45;
+      context.save();
+      context.shadowColor = "rgba(0, 0, 0, 0.7)";
+      context.shadowBlur = layout.radius * 0.2;
+      context.fillStyle = gradient;
+      context.fillRect(left.x, shaftY - halfWidth, segmentLength, halfWidth * 2);
       context.shadowBlur = 0;
-      context.globalAlpha = 1;
-    }
+      context.strokeStyle = "rgba(235, 213, 177, 0.34)";
+      context.lineWidth = 1;
+      context.beginPath();
+      context.moveTo(shaftStart, shaftY - halfWidth * 0.48);
+      context.lineTo(shaftEnd, shaftY - halfWidth * 0.48);
+      context.stroke();
 
-    [left.x + layout.radius * 0.52, right.x - layout.radius * 0.52].forEach((x) => {
-      drawRoundedBox(x - layout.radius * 0.11, shaftY - halfWidth * 1.65, layout.radius * 0.22, halfWidth * 3.3, layout.radius * 0.035, "#48434a", "#a69372");
-      for (let bolt = -1; bolt <= 1; bolt += 1) {
-        drawBolt(x, shaftY + bolt * halfWidth * 0.8, Math.max(1, layout.radius * 0.018));
+      const transferActivity = Math.min(1, Math.abs(link.torque) / 70);
+      if (transferActivity > 0.002) {
+        const transferDirection = Math.sign(link.torque);
+        const progress = (ambientTime % 0.9) / 0.9;
+        const transferX = transferDirection > 0
+          ? shaftEnd - (shaftEnd - shaftStart) * progress
+          : shaftStart + (shaftEnd - shaftStart) * progress;
+        context.globalAlpha = 0.2 + transferActivity * 0.55;
+        context.strokeStyle = transferDirection > 0 ? "#e2c48c" : "#b2c5d0";
+        context.lineWidth = Math.max(1, layout.radius * 0.018);
+        context.beginPath();
+        context.moveTo(shaftStart, shaftY);
+        context.lineTo(shaftEnd, shaftY);
+        context.stroke();
+        context.beginPath();
+        context.arc(transferX, shaftY, Math.max(2, layout.radius * (0.035 + transferActivity * 0.025)), 0, Math.PI * 2);
+        context.fillStyle = transferDirection > 0 ? "#f0d29a" : "#c5d9e2";
+        context.shadowColor = context.fillStyle;
+        context.shadowBlur = layout.radius * 0.12 * transferActivity;
+        context.fill();
+        context.shadowBlur = 0;
       }
+
+      [left.x + layout.radius * 0.52, right.x - layout.radius * 0.52].forEach((x) => {
+        drawRoundedBox(x - layout.radius * 0.11, shaftY - halfWidth * 1.65, layout.radius * 0.22, halfWidth * 3.3, layout.radius * 0.035, "#48434a", "#a69372");
+        for (let bolt = -1; bolt <= 1; bolt += 1) {
+          drawBolt(x, shaftY + bolt * halfWidth * 0.8, Math.max(1, layout.radius * 0.018));
+        }
+      });
+      context.restore();
     });
-    context.restore();
   }
 
   function drawRoundedBox(x, y, width, height, radius, fill, stroke) {
@@ -1027,7 +1099,8 @@
     context.textBaseline = "top";
     context.font = `600 ${Math.max(5, radius * 0.07)}px Consolas, monospace`;
     context.fillStyle = selected ? "rgba(247, 222, 178, 0.96)" : "rgba(226, 212, 189, 0.72)";
-    context.fillText(`PITCH ${index === 0 ? "I" : "II"}  ${Math.round(rotor.pitchHz)} HZ`, node.x, railY + radius * 0.13);
+    const pitchLabel = ["I", "II", "III"][index] || String(index + 1);
+    context.fillText(`PITCH ${pitchLabel}  ${Math.round(rotor.pitchHz)} HZ`, node.x, railY + radius * 0.13);
     if (rotor.pitchFeedbackRemaining > 0) {
       context.globalAlpha = Math.min(1, rotor.pitchFeedbackRemaining / 0.2);
       context.textBaseline = "bottom";
@@ -1081,7 +1154,60 @@
     context.fillStyle = gameState === STATES.DEFEAT ? "rgba(235, 179, 162, 0.55)" : "rgba(227, 196, 142, 0.55)";
     context.fillText(`G0750  /  ${gameState}`, width / 2, Math.max(22, height * 0.045));
     context.restore();
-    drawTideHud(width, height);
+    if ((gameState === STATES.MENU ? selectedLevel : sessionState.level) === 2) drawLevelTwoHud(width, height);
+    else drawTideHud(width, height);
+  }
+
+  function drawLevelTwoHud(width, height) {
+    const panelWidth = Math.max(0, Math.min(width - 20, 430));
+    if (panelWidth < 1) return;
+    const isActiveRun = gameState === STATES.PLAYING || gameState === STATES.PAUSED || gameState === STATES.VICTORY || gameState === STATES.DEFEAT;
+    const run = sessionState.levelTwo;
+    const panelHeight = isActiveRun ? (width < 420 ? 90 : 78) : (width < 420 ? 42 : 38);
+    const panelX = (width - panelWidth) / 2;
+    const panelY = Math.max(42, height * 0.085);
+    drawRoundedBox(panelX, panelY, panelWidth, panelHeight, 7, "rgba(11, 12, 16, 0.84)", "rgba(191, 158, 107, 0.72)");
+
+    context.save();
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.font = `700 ${width < 360 ? 7 : width < 560 ? 8 : 9}px Consolas, monospace`;
+    if (!isActiveRun) {
+      context.fillStyle = "#e6cea5";
+      context.fillText("LEVEL 2  /  THREE COUPLED NODES  /  EBB-FLOOD TIDES", width / 2, panelY + 12);
+      context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
+      context.fillStyle = "rgba(238, 227, 208, 0.9)";
+      context.fillText("SELECT A NODE WITH 1, 2 OR 3  /  TUNE WITH ARROWS", width / 2, panelY + panelHeight - 11);
+      context.restore();
+      return;
+    }
+    if (run.result) {
+      context.fillStyle = run.result.outcome === "VICTORY" ? "#c6dcaa" : "#e59a8e";
+      context.fillText(run.result.outcome === "VICTORY" ? "LEVEL 2  /  ALL THREE NODES STABILIZED" : "LEVEL 2  /  RELAY FAILED", width / 2, panelY + 18);
+      context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
+      context.fillStyle = "rgba(238, 227, 208, 0.9)";
+      context.fillText(`FINAL SCORE  ${Math.floor(run.result.score)}`, width / 2, panelY + panelHeight - 17);
+      context.restore();
+      return;
+    }
+
+    const tide = sessionState.tide;
+    const targetSign = tide.direction === "EBB" ? -1 : 1;
+    const turning = Math.sign(tide.torque) !== 0 && Math.sign(tide.torque) !== targetSign && Math.abs(tide.torque) > 0.3;
+    const directionLabel = turning ? `${tide.direction === "EBB" ? "FLOOD" : "EBB"} TO ${tide.direction} / TURNING` : tide.direction;
+    const strength = Math.round(Math.min(100, Math.abs(tide.torque) / TIDE_CONFIG.torque * 100));
+    const reversalTime = Math.max(0, getTidePhaseDuration(tide.direction) - tide.phaseElapsed);
+    const percent = Math.floor((run.objectiveProgress / LEVEL_TWO_CONFIG.objectiveSeconds) * 100);
+    context.fillStyle = tide.direction === "EBB" ? "#b9c9d6" : "#edc17c";
+    context.fillText(`LEVEL 2  /  ${directionLabel}`, width / 2, panelY + (width < 420 ? 10 : 9));
+    context.font = `600 ${width < 360 ? 6 : width < 560 ? 7 : 8}px Consolas, monospace`;
+    context.fillStyle = "rgba(238, 227, 208, 0.9)";
+    context.fillText(`CURRENT ${strength}%  /  REVERSAL IN ${reversalTime.toFixed(1)}s`, width / 2, panelY + (width < 420 ? 30 : 27));
+    context.fillStyle = "#c6dcaa";
+    context.fillText(`SAFE HOLD ${run.objectiveProgress.toFixed(1)}/${LEVEL_TWO_CONFIG.objectiveSeconds}s  /  ${percent}%`, width / 2, panelY + (width < 420 ? 51 : 47));
+    context.fillStyle = "rgba(238, 227, 208, 0.9)";
+    context.fillText(`TIME ${run.timeRemaining.toFixed(1)}s  /  SCORE ${Math.floor(run.score)}`, width / 2, panelY + panelHeight - 11);
+    context.restore();
   }
 
   function drawTideHud(width, height) {
@@ -1147,13 +1273,18 @@
     if (deltaTime <= 0) return;
     if (gameState === STATES.PLAYING) {
       updateRotorPhysics(deltaTime);
-      if (gameState === STATES.PLAYING) updateLevelOne(deltaTime);
+      if (gameState === STATES.PLAYING) {
+        if (sessionState.level === 2) updateLevelTwo(deltaTime);
+        else updateLevelOne(deltaTime);
+      }
     }
 
     if (gameState !== STATES.PAUSED) ambientTime += deltaTime;
     if (gameState !== STATES.PAUSED && !prefersReducedMotion) {
-      flywheelAngles[0] = (flywheelAngles[0] + VISUAL_MOTION.leftWheelRate * deltaTime) % (Math.PI * 2);
-      flywheelAngles[1] = (flywheelAngles[1] + VISUAL_MOTION.rightWheelRate * deltaTime) % (Math.PI * 2);
+      getActiveRotors().forEach((_, index) => {
+        const rate = index === 0 ? VISUAL_MOTION.leftWheelRate : index === 1 ? VISUAL_MOTION.rightWheelRate : 0.28;
+        flywheelAngles[index] = (flywheelAngles[index] + rate * deltaTime) % (Math.PI * 2);
+      });
     }
   }
 
@@ -1194,13 +1325,13 @@
   window.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
     const code = event.code || event.key;
-    const selectedIndex = key === "1" ? 0 : key === "2" ? 1 : -1;
+    const selectedIndex = key === "1" ? 0 : key === "2" ? 1 : key === "3" ? 2 : -1;
     const pitchDirection = event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
     const isPitchAction = selectedIndex >= 0 || pitchDirection !== 0;
 
-    if (gameState === STATES.MENU && selectedIndex >= 0) {
+    if (gameState === STATES.MENU && (key === "1" || key === "2")) {
       event.preventDefault();
-      if (!event.repeat) selectLevel(selectedIndex + 1);
+      if (!event.repeat) selectLevel(Number(key));
       return;
     }
 

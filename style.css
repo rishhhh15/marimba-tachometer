@@ -282,6 +282,31 @@ h1 span {
 .state-panel[data-game-state="VICTORY"] { --panel-accent: #9dbb9e; }
 .state-panel[data-game-state="DEFEAT"] { --panel-accent: #c88f80; }
 
+.state-panel[data-game-state="PLAYING"] {
+  position: absolute;
+  inset: auto 0.75rem 0.75rem auto;
+  width: min(12rem, 36%);
+  max-height: none;
+  padding: 0.4rem;
+  overflow: visible;
+}
+
+.state-panel[data-game-state="PLAYING"] > .panel-eyebrow,
+.state-panel[data-game-state="PLAYING"] > h2,
+.state-panel[data-game-state="PLAYING"] > p:not(.panel-eyebrow) {
+  display: none;
+}
+
+.state-panel[data-game-state="PLAYING"] .panel-actions {
+  margin: 0;
+}
+
+.state-panel[data-game-state="PLAYING"] .panel-button {
+  width: 100%;
+  min-height: 2.35rem;
+  padding: 0.5rem 0.7rem;
+}
+
 .state-panel[data-game-state="PAUSED"] {
   background: linear-gradient(145deg, rgb(17 22 29 / 97%), rgb(9 11 16 / 96%));
 }
